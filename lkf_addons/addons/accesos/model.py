@@ -343,6 +343,7 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             'nombre_area_salida':'663fb45992f2c5afcfe97ca8',
             'nombre_articulo': '663e4730724f688b3059eb39',
             'nombre_del_recorrido': '6645050d873fc2d733961eba',
+            'crear_incidencias_automatico': '6b054279f621f2130d31d298',
             'nombre_empleado': '62c5ff407febce07043024dd',
             'nombre_estado': '663a7dd6e48382c5b12308ff',
             'nombre_grupo':'638a9ab3616398d2e392a9fa',

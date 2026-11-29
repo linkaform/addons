@@ -224,6 +224,8 @@ class FormResource(items.Items):
             if kwargs.get('item_ids'):
                 if not item or item['item_id'] not in [int(x) for x in kwargs.get('item_ids',[])]:
                     continue
+                # lkfaddons.py usa este set para avisar de los -id que nadie encontro.
+                kwargs.get('item_ids_found', set()).add(str(item['item_id']))
             form_model = self.load_module_template_file(this_path, form_name)
             self.this_path = this_path
             res =self.lkf.install_forms(self.module, form_name, form_model, local_path=detail.get('path'), **kwargs)
