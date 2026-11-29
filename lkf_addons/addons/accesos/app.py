@@ -12923,6 +12923,68 @@ class Accesos(OcrMixin, AccesosModel):
         metadata.update({'answers': answers})
         return self.lkf_api.post_forms_answers(metadata)
 
+    def get_ubicacion_rondin(self, record_couch, bitacora_in_lkf):
+        """
+        Ubicacion del rondin. Varios alias comparten el mismo field id, asi que al etiquetar
+        el registro la llave puede salir con cualquiera de ellos; si ninguna trae valor se
+        lee directo del grupo de configuracion del rondin en Mongo.
+        """
+        candidatos = [record_couch.get('ubicacion_rondin')] + [
+            bitacora_in_lkf.get(k) for k in ('incidente_location', 'ubicacion_recorrido', 'ubicacion', 'location')
+        ]
+        for valor in candidatos:
+            valor = self.unlist(valor)
+            if valor and isinstance(valor, str):
+                return valor
+        rondin_id = str(bitacora_in_lkf.get('_id', ''))
+        if ObjectId.is_valid(rondin_id):
+            doc = self.cr.find_one({'_id': ObjectId(rondin_id)}, {'answers': 1}) or {}
+            grupo = (doc.get('answers') or {}).get(self.CONFIGURACION_RECORRIDOS_OBJ_ID, {}) or {}
+            valor = self.unlist(grupo.get(self.f['ubicacion_recorrido'], ''))
+            if valor and isinstance(valor, str):
+                return valor
+        return ''
+
+    def completar_incidencias_bitacora(self, bitacora_in_lkf, incidencias_frescas, ubicacion=''):
+        """
+        Completa los registros de Bitacora de Incidencias que ya se crearon desde este
+        rondin. El registro se crea en el primer sync, cuando los audios (y a veces las
+        fotos) aun no se suben desde el telefono, y despues nadie lo volvia a tocar: se le
+        agregan los archivos que ya tienen url y la ubicacion si quedo vacia.
+        El id sale de la url que el propio sync guardo en el renglon del rondin.
+        """
+        frescas = {}
+        for incidencia in incidencias_frescas:
+            frescas.setdefault(self._incidencia_key(incidencia), incidencia)
+        campos = (
+            ('incidente_evidencia', self.incidence_fields['evidencia_incidencia']),
+            ('incidente_documento', self.incidence_fields['documento_incidencia']),
+        )
+        for existente in bitacora_in_lkf.get('bitacora_rondin_incidencias', []):
+            url = self.unlist(existente.get('url_incidencia_bitacora', '')) or ''
+            incidencia_id = url.rstrip('/').rsplit('/', 1)[-1]
+            fresca = frescas.get(self._incidencia_key(existente))
+            if not fresca or not ObjectId.is_valid(incidencia_id):
+                continue
+            query = {'_id': ObjectId(incidencia_id), 'form_id': self.BITACORA_INCIDENCIAS, 'deleted_at': {'$exists': False}}
+            doc = self.cr.find_one(query, {'answers': 1})
+            if not doc:
+                continue
+            answers_doc = doc.get('answers') or {}
+            sets = {}
+            for campo_fresca, field_id in campos:
+                actuales = answers_doc.get(field_id) or []
+                urls = {a.get('file_url') for a in actuales}
+                nuevos = [a for a in (fresca.get(campo_fresca) or []) if a.get('file_url') and a['file_url'] not in urls]
+                if nuevos:
+                    sets[f'answers.{field_id}'] = list(actuales) + nuevos
+            if ubicacion:
+                catalogo = answers_doc.get(self.incidence_fields['area_incidencia_catalog']) or {}
+                if not self.unlist(catalogo.get(self.incidence_fields['ubicacion_incidencia'], '')):
+                    sets[f"answers.{self.incidence_fields['area_incidencia_catalog']}.{self.incidence_fields['ubicacion_incidencia']}"] = ubicacion
+            if sets:
+                self.cr.update_one(query, {'$set': sets})
+
     def _url_registro_check(self, check):
         """
         URL del registro del check de area. Si el check ya es una fila existente de la
@@ -13508,7 +13570,7 @@ class Accesos(OcrMixin, AccesosModel):
         estatus_bitacora_in_couch = data.get('status_user', '')
         nuevas_incidencias_rondin = self.get_incidencias_nuevas_rondin(bitacora_in_lkf, incidencia_for_rondin)
         record_couch = data.get('record', {})
-        ubicacion_rondin = record_couch.get('ubicacion_rondin') or self.unlist(bitacora_in_lkf.get('incidente_location', '')) or ''
+        ubicacion_rondin = self.get_ubicacion_rondin(record_couch, bitacora_in_lkf)
         # Solo se crea el registro en Bitacora de Incidencias si el recorrido lo tiene
         # activado (default apagado). Apagado, la incidencia queda unicamente en el
         # rondin y un supervisor la crea desde el detalle del rondin (crear_incidencia_desde_rondin).
@@ -13522,6 +13584,7 @@ class Accesos(OcrMixin, AccesosModel):
             incidencia_id = res_incidencia.get('json', {}).get('id') or res_incidencia.get('json', {}).get('_id')
             if incidencia_id:
                 incidencia['url_incidencia_bitacora'] = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{incidencia_id}"
+        self.completar_incidencias_bitacora(bitacora_in_lkf, incidencia_for_rondin, ubicacion_rondin)
         incidencias_list = self.format_incidencias_to_bitacora(bitacora_in_lkf, incidencia_for_rondin)
         answers[self.f['bitacora_rondin_incidencias']] = incidencias_list
         answers[self.f['hallazgos_inspeccion']] = self.get_hallazgos_from_checks(checks_for_rondin)
