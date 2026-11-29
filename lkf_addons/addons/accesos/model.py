@@ -248,10 +248,12 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
         # Catalogos que la app lee offline (SQLite desde CouchDB), por menu movil de
         # CONFIGURACION_MENUS. Web no los necesita: los scripts leen con la API key.
         self.catalogos_offline_por_menu = {
-            'rondines': [self.AREAS_DE_LAS_UBICACIONES_CAT_ID],
+            # lista_de_incidentes: tipos de incidencia (Nueva Incidencia y CheckAreaModal)
+            'rondines': [self.AREAS_DE_LAS_UBICACIONES_CAT_ID, self.LISTA_INCIDENCIAS_CAT_ID],
             'bitácoras': [self.AREAS_DE_LAS_UBICACIONES_CAT_ID],
             'incidencias_/_fallas': [
                 self.AREAS_DE_LAS_UBICACIONES_CAT_ID,
+                self.LISTA_INCIDENCIAS_CAT_ID,
                 self.CONF_AREA_EMPLEADOS_CAT_ID,
                 self.LISTA_FALLAS_CAT_ID,
             ],
@@ -552,7 +554,15 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             '_ubicacion_concesion': self.mf['ubicacion'],
             'tipo_activo':'6aa33c3a8711c7a4f571a738',
             'se_forzo_devolucion':'6aa7b40e6a6d4e42a9d7725e',
-            'devolucion_forzada_por':'6ae439ff64fea7194190dc33'
+            'devolucion_forzada_por':'6ae439ff64fea7194190dc33',
+            # Agregados 2026-11 (reporte de concesionados). Opcionales: los registros
+            # anteriores no los traen.
+            'empresa_concesion': '6afebfb2212240c549ff9872',
+            'guardia_entrega_concesion': '6afebfb2212240c549ff9873',
+            'plazo_devolucion': f"{self.ACTIVOS_FIJOS_CAT_OBJ_ID}.6afeb86f7ac0963b3cc0a414",
+            '_plazo_devolucion': '6afeb86f7ac0963b3cc0a414',  # horas; mismo id en la forma y el catálogo Activos Fijos
+            'fecha_limite_devolucion': '6afec078bd8d0a8795b09bec',
+            'recibio_devolucion': '6afec2f16b7ce990218fe1e3',
         }
 
         self.status_equipo_dict = {
