@@ -55,8 +55,6 @@ y el codigo local tal cual (sin worktrees: lo que tengas en tu checkout).
 Corre en la carpeta de sdk_testing donde estes parado; fuera de sdk_testing,
 en accesos/. Avisa si el repo del back (addons o lkf-sanic-apps) no trae
 commits de origin/master, porque un Sanic viejo da fallos que no son bugs.
-  ./lkf test sanic turnos/unit/test_turnos.py -k suplente
-  ./lkf test addons -s --bug 1664
 """
 import argparse
 import ast
