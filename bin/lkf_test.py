@@ -48,6 +48,15 @@ corre en CI todavia. Pendiente cuenta como rojo, no publica con gh y escribe
 el resumen en $GITHUB_STEP_SUMMARY. El codigo sale de lo que el workflow
 clono: la rama del PR y, en los demas repos, la rama que se llame igual o
 master.
+
+`./lkf test <addons|sanic> [args de pytest]`: corre pytest a mano, sin los
+pasos de arriba, con los mismos montajes, imagen y variables que usa el runner
+y el codigo local tal cual (sin worktrees: lo que tengas en tu checkout).
+Corre en la carpeta de sdk_testing donde estes parado; fuera de sdk_testing,
+en accesos/. Avisa si el repo del back (addons o lkf-sanic-apps) no trae
+commits de origin/master, porque un Sanic viejo da fallos que no son bugs.
+  ./lkf test sanic turnos/unit/test_turnos.py -k suplente
+  ./lkf test addons -s --bug 1664
 """
 import argparse
 import ast
@@ -108,7 +117,7 @@ class Runner:
                 (self.sdk, "/srv/lkf_test/sdk_testing"),
             ]
 
-    def docker(self, workdir, *cmd, back="addons"):
+    def docker(self, workdir, *cmd, back="addons", live=False):
         # Sin __pycache__: el contenedor corre como root y dejaria .pyc de root en
         # los repos montados; en el worktree de modules eso impide borrarlo y la
         # siguiente corrida truena con "modules-wt ya existe".
@@ -117,6 +126,10 @@ class Runner:
             args += ["-e", "LKF_BACK=sanic", "-e", "USE_LOCAL_SETTINGS=1"]
         for src, dst in self.mounts[back]:
             args += ["-v", f"{os.path.realpath(src)}:{dst}"]
+        if live:   # salida directo a la terminal (colores, -s, pdb)
+            tty = ["-t"] if sys.stdout.isatty() else []
+            tty += ["-i"] if sys.stdin.isatty() else []
+            return subprocess.run(args[:3] + tty + args[3:] + [IMAGE[back], *cmd])
         return sh(args + [IMAGE[back], *cmd])
 
     def has_image(self, back):
@@ -392,8 +405,14 @@ def main():
     ap.add_argument("--publicar", action="store_true", help="solo publica el resultado guardado de los SHAs actuales")
     ap.add_argument("--no-publicar", action="store_true", help="(sin efecto: ya no se publica por default)")
     ap.add_argument("--ci", action="store_true", help="modo GitHub Actions: sin integracion ni publicacion")
-    a = ap.parse_args()
+    ap.epilog = "addons|sanic [args de pytest]: corre pytest a mano en ese back (ver el docstring)"
+    # Lo que sigue a addons/sanic es de pytest (-k, -s, --bug...), no de este parser.
+    argv = sys.argv[1:]
+    manual = next((i for i, x in enumerate(argv) if x in IMAGE), None)
+    a = ap.parse_args(argv if manual is None else argv[:manual])
     paths = layout(a)
+    if manual is not None:
+        return run_pytest(a, paths, argv[manual], argv[manual + 1:])
     if a.publicar:
         return publish_saved(a, paths)
 
@@ -426,6 +445,37 @@ def main():
     finally:
         for real, tmp in worktrees:
             sh(["git", "-C", real, "worktree", "remove", "--force", tmp])
+
+
+MAIN_REPO = {"addons": "addons", "sanic": "lkf-sanic-apps"}
+DEFAULT_SUITE = "accesos"
+
+
+def run_pytest(a, paths, back, args):
+    """`./lkf test <addons|sanic> [args]`: pytest a mano con el codigo local tal cual."""
+    repo = MAIN_REPO[back]
+    if repo not in paths:
+        print(f"x no encuentro {repo} (--sanic): sin el no se puede correr el back {back}")
+        return 2
+    run = Runner(a, paths)
+    if not run.has_image(back):
+        build = "cd lkf-sanic-apps && ./lkf build test" if back == "sanic" else f"docker pull {IMAGE[back]}"
+        print(f"x falta la imagen {IMAGE[back]}: {build}")
+        return 2
+    sh(["git", "-C", paths[repo], "fetch", "-q", "origin", "master"])
+    atraso = sh(["git", "-C", paths[repo], "rev-list", "--count", "HEAD..origin/master"]).stdout.strip()
+    if atraso not in ("", "0"):
+        print(f"! {repo} no trae {atraso} commits de origin/master: si un test falla raro, "
+              f"git -C {paths[repo]} pull --ff-only origin master", flush=True)
+    rel = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(a.sdk))
+    if rel == "." or rel.startswith(".."):   # pytest.ini y conftest viven en la suite
+        rel = DEFAULT_SUITE
+    if args[:1] == ["--"]:
+        args = args[1:]
+    print(f"{back}: pytest {' '.join(args)}  (en sdk_testing/{rel})", flush=True)
+    # Sin cacheprovider: el contenedor corre como root y dejaria .pytest_cache de root.
+    return run.docker(f"/srv/lkf_test/sdk_testing/{rel}", "pytest", "-p", "no:cacheprovider", *args,
+                      back=back, live=True).returncode
 
 
 CODE_PREFIX = {"addons": "lkf_addons/", "lkf-sanic-apps": "addons/"}
