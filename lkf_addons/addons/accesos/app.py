@@ -7018,6 +7018,8 @@ class Accesos(OcrMixin, AccesosModel):
                 'evidencia_incidencia':f"$answers.{self.incidence_fields['evidencia_incidencia']}",
                 'documento_incidencia':f"$answers.{self.incidence_fields['documento_incidencia']}",
                 'prioridad_incidencia':f"$answers.{self.incidence_fields['prioridad_incidencia']}",
+                'origen_incidencia':f"$answers.{self.incidence_fields['origen_incidencia']}",
+                'url_registro_padre':f"$answers.{self.incidence_fields['url_registro_padre']}",
                 'notificacion_incidencia':f"$answers.{self.incidence_fields['notificacion_incidencia']}",
                 'total_deposito_incidencia':f"$answers.{self.incidence_fields['total_deposito_incidencia']}",
                 'datos_deposito_incidencia':f"$answers.{self.incidence_fields['datos_deposito_incidencia']}",
@@ -12878,7 +12880,7 @@ class Accesos(OcrMixin, AccesosModel):
         valor = ((recorrido or {}).get('answers') or {}).get(self.f['crear_incidencias_automatico'], '')
         return self.clean_text(self.unlist(valor)) == 'si'
 
-    def create_incidencia_bitacora_from_rondin(self, incidencia, ubicacion=''):
+    def create_incidencia_bitacora_from_rondin(self, incidencia, ubicacion='', rondin_id=''):
         """
         Crea el registro de la incidencia en self.BITACORA_INCIDENCIAS a partir de una
         incidencia detectada en un check de area del rondin.
@@ -12887,6 +12889,8 @@ class Accesos(OcrMixin, AccesosModel):
             ubicacion (str): Ubicacion del rondin. Va en el mismo catalogo que el area
                 (AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID); sin ella el registro no sale en el
                 listado de incidencias, que filtra por ubicacion.
+            rondin_id (str): Id del registro del rondin; se guarda como url del registro padre
+                (traceback). El origen queda siempre como 'Rondín'.
         Return:
             res (json): Respuesta de post_forms_answers
         """
@@ -12913,6 +12917,7 @@ class Accesos(OcrMixin, AccesosModel):
                 self.incidence_fields['area_incidencia']: incidencia.get('area', ''),
             },
             self.incidence_fields['estatus']: 'abierto',
+            self.incidence_fields['origen_incidencia']: 'Rondín',
             self.incidence_fields['prioridad_incidencia']: incidencia.get('prioridad_incidencia', 'leve'),
             self.incidence_fields['notificacion_incidencia']: incidencia.get('notificacion_incidencia', 'no'),
             self.incidence_fields['fecha_hora_incidencia']: incidencia.get('fecha_incidencia', ''),
@@ -12920,6 +12925,8 @@ class Accesos(OcrMixin, AccesosModel):
             self.incidence_fields['evidencia_incidencia']: [i for i in incidencia.get('incidente_evidencia', []) if i.get('file_url', '')],
             self.incidence_fields['documento_incidencia']: [i for i in incidencia.get('incidente_documento', []) if i.get('file_url', '')],
         }
+        if rondin_id:
+            answers[self.incidence_fields['url_registro_padre']] = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{rondin_id}"
         metadata.update({'answers': answers})
         return self.lkf_api.post_forms_answers(metadata)
 
@@ -13579,7 +13586,7 @@ class Accesos(OcrMixin, AccesosModel):
             if incidencia.get('url_incidencia_bitacora'):
                 # Ya se creo en un intento previo de este mismo sync (reintento por 208)
                 continue
-            res_incidencia = self.create_incidencia_bitacora_from_rondin(incidencia, ubicacion=ubicacion_rondin)
+            res_incidencia = self.create_incidencia_bitacora_from_rondin(incidencia, ubicacion=ubicacion_rondin, rondin_id=str(bitacora_in_lkf.get('_id', '')))
             print('res_incidencia', res_incidencia)
             incidencia_id = res_incidencia.get('json', {}).get('id') or res_incidencia.get('json', {}).get('_id')
             if incidencia_id:
@@ -14535,6 +14542,47 @@ class Accesos(OcrMixin, AccesosModel):
 
         return stage_results
 
+    PENDING_MEDIA_MAX_HOURS = 72
+    PENDING_MEDIA_MAX_RETRIES = 5
+
+    def reabrir_checks_con_adjuntos_pendientes(self):
+        """
+        Reabre (status 'synced') los checks de area ya recibidos cuyo audio/foto no se pudo
+        subir a Backblaze en su sync. La app replica primero el documento y despues el
+        attachment binario: si el sync corre entre las dos cosas, do_attachments no encuentra
+        el attachment, el nodo se queda con file_path sin file_url y el check se marca
+        'received'. Cuando el attachment ya llego a CouchDB, el siguiente sync lo sube; sin
+        esto nadie volvia a procesar el check.
+        Solo reabre si el attachment ya esta en el documento, dentro de una ventana de
+        PENDING_MEDIA_MAX_HOURS y hasta PENDING_MEDIA_MAX_RETRIES intentos.
+        Return:
+            reabiertos (list): _id de los checks reabiertos
+        """
+        desde = time_module.time() - self.PENDING_MEDIA_MAX_HOURS * 3600
+        reabiertos = []
+        docs = self.cr_db.find({
+            "selector": {
+                "type": "check_area",
+                "status": "received",
+                "status_user": "completed",
+                "updated_at": {"$gt": desde},
+            },
+            "limit": 500
+        })
+        for doc in docs:
+            if doc.get('media_retries', 0) >= self.PENDING_MEDIA_MAX_RETRIES:
+                continue
+            adjuntos = doc.get('_attachments') or {}
+            pendientes = self.find_pending_media_nodes(doc.get('record'))
+            if not any((p['node'].get('name') or p['node'].get('file_name')) in adjuntos for p in pendientes):
+                continue
+            doc['status'] = 'synced'
+            doc['media_retries'] = doc.get('media_retries', 0) + 1
+            self.cr_db.save(doc)
+            reabiertos.append(doc.get('_id'))
+        print(f"[sync_records] checks reabiertos por adjuntos pendientes: {len(reabiertos)}")
+        return reabiertos
+
     def sync_records(self, app_records=[]):
         """
         Obtiene todos los registros de cocuhdb que esten con "status_user": "completed" y los
@@ -14543,6 +14591,10 @@ class Accesos(OcrMixin, AccesosModel):
         print("ACTUALIZACION DE ADDONSSSSSS")
         print("\n" + "="*60)
         print("[sync_records] INICIO")
+        try:
+            self.reabrir_checks_con_adjuntos_pendientes()
+        except Exception as e:
+            print(f"[sync_records] no se pudieron reabrir checks con adjuntos pendientes: {e}")
         record_list = []
         records = self.cr_db.find({
             "selector": {
