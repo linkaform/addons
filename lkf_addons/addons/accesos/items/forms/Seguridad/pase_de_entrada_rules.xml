@@ -273,6 +273,14 @@
                 </item>
                 <item>
                     <catalog_id>None</catalog_id>
+                    <field_id>6b0e384c8ea8bbf02bb4f819</field_id>
+                    <group_id>None</group_id>
+                    <id>6b0e384c8ea8bbf02bb4f819</id>
+                    <label>Hora de entrada</label>
+                    <type>time</type>
+                </item>
+                <item>
+                    <catalog_id>None</catalog_id>
                     <field_id>662c304fad7432d296d92584</field_id>
                     <group_id>None</group_id>
                     <id>662c304fad7432d296d92584</id>
