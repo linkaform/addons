@@ -162,12 +162,37 @@ class FormResource(items.Items):
                     res = self.lkf_api.upload_workflows(workflow_model, 'POST')
             #res = self.lkf_api.upload_workflows(workflow_model, 'PATCH')
 
+    # Operadores cuya condicion no compara contra un valor; la API los guarda con
+    # value " " y rechaza value null.
+    EMPTY_CONDITIONS = ('is__empty=', 'not__empty=')
+
+    def normalize_rules_model(self, rules_model):
+        """
+        Regresa al tipo que guarda la API lo que xml_to_json convierte de mas:
+        - rule_id todo-digitos sale como int; la API lo quiere string.
+        - <value> </value> sale como None (strip + tv); la API guarda " ".
+        Con cualquiera de los dos el PATCH responde 400 'Incomplete information'.
+        """
+        rules = rules_model.get('rules') if isinstance(rules_model, dict) else None
+        if not isinstance(rules, list):
+            return rules_model
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            if isinstance(rule.get('rule_id'), int) and not isinstance(rule.get('rule_id'), bool):
+                rule['rule_id'] = str(rule['rule_id'])
+            for condition in rule.get('conditions') or []:
+                if isinstance(condition, dict) and condition.get('value') is None \
+                        and condition.get('condition') in self.EMPTY_CONDITIONS:
+                    condition['value'] = ' '
+        return rules_model
+
     def setup_rules(self, conf_files, action, path=None):
         if not path:
             path = self.path
         for file_name in conf_files:
             file_name = file_name.split('.')[0]
-            rules_model = self.load_module_template_file(path, file_name)
+            rules_model = self.normalize_rules_model(self.load_module_template_file(path, file_name))
             print('Installing Rules: ',file_name )
             res = {}
             # res = self.lkf.install_workflows(module, workflow_model, 'update')
