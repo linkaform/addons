@@ -400,6 +400,17 @@ class Accesos(OcrMixin, AccesosModel):
             autorizado_por = {self.pase_entrada_fields['autorizado_por']:first_name}
         return autorizado_por
 
+    def _forma_pase_tiene_campo(self, field_id):
+        """ True si la forma Pase de Entrada de la cuenta tiene el campo. Si no se
+        puede consultar, False: el dato opcional simplemente no se guarda. """
+        try:
+            forma = self.lkf_api.get_form_id_fields(self.PASE_ENTRADA)
+            forma = forma[0] if isinstance(forma, list) else forma
+            return any(f.get('field_id') == field_id for f in (forma or {}).get('fields', []))
+        except Exception as e:
+            print(f'No se pudo leer la forma de pase de entrada: {e}')
+            return False
+
     def access_pass_create_ics(self, access_pass, answers, ics_invitation=False):
         """
         Crea archivo para envio de invitacion a google calenar
@@ -3357,7 +3368,8 @@ class Accesos(OcrMixin, AccesosModel):
         answers[self.pase_entrada_fields['tipo_visita_pase']] = access_pass.get('tipo_visita_pase','fecha_fija')
         #---Hora de entrada opcional de los pases de rango: se valida en cada dia del rango
         hora_entrada_pase = access_pass.get('hora_entrada_pase')
-        if access_pass.get('tipo_visita_pase') == 'rango_de_fechas' and hora_entrada_pase:
+        if (access_pass.get('tipo_visita_pase') == 'rango_de_fechas' and hora_entrada_pase
+                and self._forma_pase_tiene_campo(self.pase_entrada_fields['hora_entrada_pase'])):
             answers[self.pase_entrada_fields['hora_entrada_pase']] = hora_entrada_pase
         # answers[self.pase_entrada_fields['fecha_fija']] = access_pass.get('fechaFija',now_datetime)
         answers[self.pase_entrada_fields['status_pase']] = access_pass.get('status_pase',"").lower()
