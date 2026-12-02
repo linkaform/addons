@@ -1871,8 +1871,13 @@ class Accesos(OcrMixin, AccesosModel):
                 if filas:
                     answers[grupo] = {-1: filas[0]}
                 response = self._patch_bitacora_salida(answers, folio)
+                # La salida ya quedo registrada: si falla un comentario extra no
+                #   se regresa error (el guardia reintentaria una salida hecha).
                 for fila in filas[1:]:
-                    self._patch_bitacora_salida({grupo: {-1: fila}}, folio)
+                    try:
+                        self._patch_bitacora_salida({grupo: {-1: fila}}, folio)
+                    except Exception as e:
+                        print(f"do_out: no se guardo comentario de salida en {folio}: {e}")
         if not response:
             self.LKFException({"status_code":400, "msg":f"El usuario no se encuentra dentro de la Ubicacion: {location}."})
         return response
