@@ -69,6 +69,9 @@ class CatalogResource(items.Items):
                 item_ids = [str(x) for x in (kwargs.get('item_ids') or [])]
                 if item_ids and str(res.get('item_id')) not in item_ids:
                     continue
+                if item_ids:
+                    # lkfaddons.py usa este set para avisar de los -id que nadie encontro.
+                    kwargs.get('item_ids_found', set()).add(str(res.get('item_id')))
                 print('Installing Catalog: ', catalog_name, '({})'.format(res.get('status')))
                 for file_type, files in detail.items():
                     if file_type == 'data' and self.load_data:

@@ -261,6 +261,28 @@ def get_items_2_load(commands):
             return commands[idx+1]
     return False
 
+VALID_ITEM_OPTIONS = ('form', 'forms', 'catalog', 'catalogs', 'script', 'scripts',
+                      'report', 'reports', 'demo', 'data')
+
+def validate_items_option(commands):
+    """Avisa y termina si el valor de -i no existe (ej. `-i froms` en vez de `-i forms`)."""
+    for idx, c in enumerate(commands):
+        if c.strip() != '-i' and c.strip() != '--item':
+            continue
+        values = []
+        for v in commands[idx + 1:]:
+            if v.startswith('-'):
+                break
+            values.append(v)
+        if not values:
+            print('ERROR: la opcion -i necesita un valor. Opciones: {}'.format(', '.join(VALID_ITEM_OPTIONS)))
+            sys.exit(1)
+        invalid = [v for v in values if v not in VALID_ITEM_OPTIONS]
+        if invalid:
+            print('ERROR: la opcion -i "{}" no existe. Opciones validas: {}'.format(
+                ' '.join(invalid), ', '.join(VALID_ITEM_OPTIONS)))
+            sys.exit(1)
+
 def get_enviorment_2_load(commands):
     for idx, c in enumerate(commands):
         if c.strip() == '--env' or c.strip() == '-e':
@@ -328,6 +350,7 @@ if __name__ == '__main__':
                 else:
                     install[module] = False
 
+        validate_items_option(commands)
         preload_item = get_items_2_load(commands)
 
         if 'script' in commands or 'scripts' in commands:
@@ -364,7 +387,7 @@ if __name__ == '__main__':
             kwargs.update({'force':True})
         if '-id' in commands:
             item_ids = commands[(commands.index('-id') + 1 )].split(',')
-            kwargs.update({'item_ids':item_ids})
+            kwargs.update({'item_ids':item_ids, 'item_ids_found': set()})
         if '-y' in commands:
             ask_form = False
             load_form = True
@@ -423,6 +446,11 @@ if __name__ == '__main__':
 
                 install = {'all':True}
                 do_load_modules(load_modules, **kwargs)
+                if kwargs.get('item_ids'):
+                    missing = [i for i in kwargs['item_ids'] if str(i).strip() not in kwargs['item_ids_found']]
+                    for i in missing:
+                        print('AVISO: no encontre el id {} en los items de {} (revisa que sea de este modulo y de esta cuenta, {})'.format(
+                            i, ', '.join(load_modules), settings.config['ACCOUNT_ID']))
             elif commands[0] == 'download':
                 options = []
                 if preload_item:

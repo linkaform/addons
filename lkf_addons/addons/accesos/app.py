@@ -7067,6 +7067,7 @@ class Accesos(OcrMixin, AccesosModel):
             match_query["$and"] = facet_conditions
         project = {
                 'folio': '$folio',
+                'created_at': '$created_at',
                 'reporta_incidencia': f"$answers.{self.incidence_fields['reporta_incidencia_catalog']}.{self.incidence_fields['reporta_incidencia']}",
                 'fecha_hora_incidencia':f"$answers.{self.incidence_fields['fecha_hora_incidencia']}",
                 'ubicacion_incidencia': f"$answers.{self.incidence_fields['ubicacion_incidencia_catalog']}.{self.incidence_fields['ubicacion_incidencia']}",
@@ -7080,6 +7081,8 @@ class Accesos(OcrMixin, AccesosModel):
                 'evidencia_incidencia':f"$answers.{self.incidence_fields['evidencia_incidencia']}",
                 'documento_incidencia':f"$answers.{self.incidence_fields['documento_incidencia']}",
                 'prioridad_incidencia':f"$answers.{self.incidence_fields['prioridad_incidencia']}",
+                'origen_incidencia':f"$answers.{self.incidence_fields['origen_incidencia']}",
+                'url_registro_padre':f"$answers.{self.incidence_fields['url_registro_padre']}",
                 'notificacion_incidencia':f"$answers.{self.incidence_fields['notificacion_incidencia']}",
                 'total_deposito_incidencia':f"$answers.{self.incidence_fields['total_deposito_incidencia']}",
                 'datos_deposito_incidencia':f"$answers.{self.incidence_fields['datos_deposito_incidencia']}",
@@ -7136,7 +7139,7 @@ class Accesos(OcrMixin, AccesosModel):
             return r
 
         if limit is not None:
-            page = self.facet_list_page(match_query, project, {'folio': -1}, limit, skip)
+            page = self.facet_list_page(match_query, project, {'created_at': -1}, limit, skip)
             page['records'] = [format_incidencia(r) for r in self.format_cr(page['records'])]
             return page
 
@@ -7144,7 +7147,7 @@ class Accesos(OcrMixin, AccesosModel):
         query = [
             {'$match': match_query },
             {'$project': project},
-            {'$sort':{'folio':-1}}
+            {'$sort':{'created_at':-1}}
         ]
         result = self.format_cr_result(self.cr.aggregate(query))
         return [format_incidencia(r) for r in self.format_cr(result)]
@@ -11808,7 +11811,12 @@ class Accesos(OcrMixin, AccesosModel):
         for item in data:
             area_name = item.get(self.AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID,{}).get(self.f['nombre_area'])
             for _, value in item.items():
-                if not value:
+                if not value or not isinstance(value, dict):
+                    continue
+                # Sin nombre de forma (area sin inspeccion) el catalogo puede traer un form_id
+                # por defecto residual; no debe generar preguntas.
+                nombre_forma_key = self.mf.get('nombre_forma')
+                if nombre_forma_key and self.f['form_id'] in value and not self.unlist(value.get(nombre_forma_key)):
                     continue
                 form_id = self.unlist(value.get(self.f['form_id'] ))
                 if form_id:
@@ -12006,7 +12014,12 @@ class Accesos(OcrMixin, AccesosModel):
         inspeccion = record.get('inspeccion', {})
         inspeccion_form_id = record.get('inspeccion_form_id', '')
         if inspeccion_form_id and inspeccion:
-            response_inspeccion, metadata = self.create_inspeccion(complete_record, inspeccion_form_id)
+            inspeccion_previa = record.get('inspeccion_record_id', '')
+            metadata = self.update_inspeccion(inspeccion_previa, complete_record, inspeccion_form_id) if inspeccion_previa else None
+            if metadata is not None:
+                response_inspeccion = {'json': {'id': inspeccion_previa}}
+            else:
+                response_inspeccion, metadata = self.create_inspeccion(complete_record, inspeccion_form_id)
             inspeccion_id = response_inspeccion.get('json', {}).get('id', '')
             complete_record['record']['inspeccion_record_id'] = inspeccion_id
             #TODO: EN CASO DE ERROR QUE SUCEDE?
@@ -12031,11 +12044,16 @@ class Accesos(OcrMixin, AccesosModel):
             status = {'status_code': response.get('status_code'), 'type': 'success', 'msg': last_error, 'data': {}}
 
             if response.get('status_code') == 400 and response.get('json',{}).get('code',0) == 8:
-                print('TODO DESCOMENTARIAR PARA QUE SE MARQUE COMO RECIVIDO')
-                complete_record['status'] = 'received'
-                complete_record['last_error'] = last_error
-
-                status = {'status_code': 208, 'type': 'success', 'msg': 'El id del registro no es único', 'data': {}}
+                # El check ya existe en Mongo: se actualiza con la ultima version de CouchDB
+                update_res = self.update_check_area(complete_record)
+                if update_res.get('status_code') == 202:
+                    complete_record['status'] = 'received'
+                    complete_record.pop('last_error', None)
+                    status = {'status_code': 208, 'type': 'success', 'msg': 'El check ya existia, se actualizo con su ultima version', 'data': {}}
+                else:
+                    complete_record['status'] = 'error'
+                    complete_record['last_error'] = last_error
+                    status = {'status_code': 400, 'type': 'error', 'msg': f'El check ya existia pero no se pudo actualizar: {update_res}', 'data': {}}
             else:
                 status = {'status_code': response.get('status_code',400), 'type': 'error', 'msg': last_error, 'data': {}}
                 complete_record['status'] = 'error'
@@ -12227,6 +12245,7 @@ class Accesos(OcrMixin, AccesosModel):
                 self.f['foto_evidencia_area_rondin']: area.get('foto_evidencia_area_rondin', []),
                 self.f['comentario_area_rondin']: area.get('comentario_area_rondin', ''),
                 self.f['url_registro_rondin']: area.get('url_registro_rondin', ''),
+                self.f['url_inspeccion_area_rondin']: area.get('url_inspeccion_area_rondin', ''),
                 self.f['duracion_traslado_area']: area.get('duracion_traslado_area', ''),
             })
 
@@ -12280,12 +12299,15 @@ class Accesos(OcrMixin, AccesosModel):
         Return:
             checks (list): Lista de json con la info del check
         """
-        rondin_url = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{rondin_id}"
+        # Match por el id del rondin al final de la url, sin importar protocolo ni host:
+        # los checks ya creados pueden traer http:// y el entorno actual armar https://
+        # (o al reves), y con comparacion exacta esos checks quedaban fuera del rondin.
+        rondin_url_re = f"/#/records/detail/{re.escape(str(rondin_id))}$"
         query = [
             {"$match": {
                 "deleted_at": {"$exists": False},
                 "form_id": self.CHECK_UBICACIONES,
-                f"answers.{self.f['bitacora_rondin_url']}": rondin_url
+                f"answers.{self.f['bitacora_rondin_url']}": {"$regex": rondin_url_re}
             }},
             {"$sort": {"created_at": 1}},
             {"$project": {
@@ -12312,7 +12334,9 @@ class Accesos(OcrMixin, AccesosModel):
         incidencias = []
 
         for area_name, check in checks_for_rondin.items():
-            fecha_check = check.get('created_at', '')
+            # Hora local del check capturada en la app; created_at es la hora (UTC) en que se
+            # proceso el sync y no la de la incidencia.
+            fecha_check = check.get('fecha_hora_inspeccion_area') or check.get('fecha_inspeccion_area') or check.get('created_at', '')
             grupo_incidencias = check.get('grupo_incidencias_check', [])
 
             if not grupo_incidencias:
@@ -12362,9 +12386,17 @@ class Accesos(OcrMixin, AccesosModel):
         """
         fotos = []
         for key in ('images', 'media'):
-            for foto in (inspeccion.get(key) or {}).get(field_id, []) or []:
-                if isinstance(foto, dict) and foto.get('file_url'):
-                    fotos.append({'file_name': foto.get('file_name', ''), 'file_url': foto['file_url']})
+            entradas = (inspeccion.get(key) or {}).get(field_id, []) or []
+            if isinstance(entradas, dict):
+                entradas = [entradas]
+            for entrada in entradas:
+                if not isinstance(entrada, dict):
+                    continue
+                # media nativo: cada entrada es {created_by..., data: [ {file_name, file_url} ]}
+                archivos = entrada['data'] if isinstance(entrada.get('data'), list) else [entrada]
+                for foto in archivos:
+                    if isinstance(foto, dict) and foto.get('file_url'):
+                        fotos.append({'file_name': foto.get('file_name', ''), 'file_url': foto['file_url']})
         return fotos
 
     def get_hallazgos_from_checks(self, checks_for_rondin):
@@ -12425,7 +12457,8 @@ class Accesos(OcrMixin, AccesosModel):
                 'comentario_incidente_bitacora':  incidencia.get('comentario', ''),
                 'incidente_accion':               incidencia.get('accion', ''),
                 'incidente_evidencia':            incidencia.get('evidencia', []),
-                'incidente_documento':            incidencia.get('documento', []),
+                # audios/videos/etc. (no imagen) viajan en 'audios'; en LinkaForm van en Documento
+                'incidente_documento':            (incidencia.get('documento') or []) + (incidencia.get('audios') or []),
             })
         return incidencias
 
@@ -12572,11 +12605,9 @@ class Accesos(OcrMixin, AccesosModel):
         # solo si existe documento rondin y se sincronizó bien, marcar received
         if rondin_record and bitacora_response.get('status_code') in [200, 201, 202]:
             try:
-                rondin_record['status'] = 'received'
+                # El status ('received' o 'synced' si faltan check_area) ya lo fijo y guardo
+                # update_bitacora; aqui solo se baja el inbox en memoria.
                 rondin_record['inbox'] = False
-                print('TODO........ revisar que si el registro tiene 4 areas inspeccionadoas... que se hayan subido 4 areas')
-                # se debe de revisar en el rondin_record
-                # self.cr_db.save(rondin_record)
             except Exception as e:
                 return {
                     'status_code': 409,
@@ -12589,8 +12620,51 @@ class Accesos(OcrMixin, AccesosModel):
             status = {'status_code': 200, 'type': 'success', 'msg': 'Rondín actualizado correctamente', 'data': {}}
         else:
             status = {'status_code': 400, 'type': 'error', 'msg': bitacora_response, 'data': {}}
+            self.mark_couch_sync_error(rondin_record, bitacora_response)
 
         return status
+
+    def parse_lkf_missing_fields(self, response):
+        """
+        Convierte el error de validacion de LinkaForm ({field_id: {msg, label}}) en una
+        lista legible: [{'field_id', 'label', 'msg'}]. Es lo que le falta al registro.
+        """
+        missing = []
+        body = (response or {}).get('json') if isinstance(response, dict) else None
+        if not isinstance(body, dict):
+            return missing
+        for field_id, info in body.items():
+            if isinstance(info, dict) and (info.get('msg') or info.get('label')):
+                msg = info.get('msg')
+                missing.append({
+                    'field_id': field_id,
+                    'label': info.get('label', ''),
+                    'msg': ', '.join(msg) if isinstance(msg, list) else (msg or ''),
+                })
+        return missing
+
+    def mark_couch_sync_error(self, record, response):
+        """
+        Marca el documento de CouchDB como error (status='error') y guarda en
+        last_error / missing_fields que falto, para que la app lo pueda mostrar.
+        """
+        if not isinstance(record, dict) or not record.get('_id'):
+            return
+        try:
+            missing = self.parse_lkf_missing_fields(response)
+            if missing:
+                last_error = '; '.join(f"{m['label'] or m['field_id']}: {m['msg']}" for m in missing)
+            else:
+                last_error = (response or {}).get('json') or (response or {}).get('msg') or 'Error al sincronizar el rondin'
+                if isinstance(last_error, dict):
+                    last_error = last_error.get('error') or last_error.get('exception') or str(last_error)
+            record['status'] = 'error'
+            record['last_error'] = last_error
+            record['missing_fields'] = missing
+            record['error_status_code'] = (response or {}).get('status_code')
+            self.cr_db.save(record)
+        except Exception as e:
+            print(f"  [mark_couch_sync_error] no se pudo guardar el error en couch: {e}")
 
     def process_rondin_stage(self, rondin_records):
         rondin_results = []
@@ -12777,20 +12851,34 @@ class Accesos(OcrMixin, AccesosModel):
             nuevas (list): Incidencias (formato original) que no existian previamente en la bitacora
         """
         incidencias_existentes = bitacora_in_lkf.get('bitacora_rondin_incidencias', [])
+        existentes = {self._incidencia_key(i) for i in incidencias_existentes}
         nuevas = []
         for incidencia in new_incidencias:
-            fecha_str = self._format_fecha(incidencia.get('fecha_incidencia'))
-            ya_existe = False
-            for inc_existente in incidencias_existentes:
-                if (inc_existente.get('incidencia') == incidencia.get('incidencia') and
-                    inc_existente.get('categoria') == incidencia.get('categoria') and
-                    inc_existente.get('nombre_area_salida') == incidencia.get('area') and
-                    inc_existente.get('fecha_hora_incidente_bitacora') == fecha_str):
-                        ya_existe = True
-                        break
-            if not ya_existe:
+            if self._incidencia_key(incidencia) not in existentes:
                 nuevas.append(incidencia)
         return nuevas
+
+    def _incidencia_key(self, incidencia):
+        """
+        Llave de identidad de una incidencia, valida para la 'fresca' (de los checks o del
+        rondin: llaves 'area'/'fecha_incidencia') y para la ya guardada en la bitacora
+        ('nombre_area_salida'/'fecha_hora_incidente_bitacora'). No incluye la fecha: la hora
+        de una incidencia puede corregirse entre syncs (antes se tomaba la hora de proceso
+        en UTC) y con ella en la llave el re-sync de un rondin duplicaba sus incidencias.
+        """
+        area = incidencia.get('area')
+        if area is None:
+            area = incidencia.get('nombre_area_salida', '')
+        return tuple(
+            self.unlist(v) or ''
+            for v in (
+                incidencia.get('incidencia'),
+                incidencia.get('categoria'),
+                area,
+                incidencia.get('comentario_incidente_bitacora'),
+                incidencia.get('incidente_accion'),
+            )
+        )
 
     def format_incidencias_to_bitacora(self, bitacora_in_lkf, new_incidencias):
         """
@@ -12804,16 +12892,69 @@ class Accesos(OcrMixin, AccesosModel):
         """
         incidencias_existentes = bitacora_in_lkf.get('bitacora_rondin_incidencias', [])
         nuevas = self.get_incidencias_nuevas_rondin(bitacora_in_lkf, new_incidencias)
+        # Las existentes se colapsan por llave (se limpian duplicados de syncs previos) y
+        # toman la hora vigente de la incidencia fresca equivalente, si la hay.
+        frescas = {}
+        for incidencia in new_incidencias:
+            frescas.setdefault(self._incidencia_key(incidencia), incidencia)
+        existentes_unicas = {}
+        for incidencia in incidencias_existentes:
+            key = self._incidencia_key(incidencia)
+            if key in existentes_unicas:
+                continue
+            fresca = frescas.get(key)
+            if fresca:
+                incidencia = dict(incidencia)
+                if fresca.get('fecha_incidencia'):
+                    incidencia['fecha_incidencia'] = fresca['fecha_incidencia']
+                # Archivos que el check ya trae con url y la bitacora aun no tiene (p. ej.
+                # audios que antes no se subian): se completan en el re-sync.
+                for campo in ('incidente_evidencia', 'incidente_documento'):
+                    archivos = [i for i in (fresca.get(campo) or []) if i.get('file_url')]
+                    if archivos:
+                        incidencia[campo] = archivos
+            existentes_unicas[key] = incidencia
         incidencias_list = [self.format_ids_incidencias_to_bitacora(i) for i in nuevas]
-        incidencias_list += [self.format_ids_incidencias_to_bitacora(i) for i in incidencias_existentes]
+        incidencias_list += [self.format_ids_incidencias_to_bitacora(i) for i in existentes_unicas.values()]
         return incidencias_list
 
-    def create_incidencia_bitacora_from_rondin(self, incidencia):
+    def get_crear_incidencias_automatico(self, nombre_recorrido, ubicacion_recorrido):
+        """
+        Lee del recorrido (Configuracion de Recorridos) si debe crear en automatico el
+        registro en Bitacora de Incidencias cuando el rondin o un check de area reporta
+        una incidencia. Por default esta apagado: sin configuracion, sin el campo o sin
+        recorrido regresa False.
+        Args:
+            nombre_recorrido (str): Nombre del recorrido
+            ubicacion_recorrido (str): Ubicacion del recorrido
+        Return:
+            bool: True solo si el campo esta en 'si'
+        """
+        if not nombre_recorrido:
+            return False
+        match = {
+            "deleted_at": {"$exists": False},
+            "form_id": self.CONFIGURACION_DE_RECORRIDOS_FORM,
+            f"answers.{self.f['nombre_del_recorrido']}": nombre_recorrido,
+        }
+        if ubicacion_recorrido:
+            match[f"answers.{self.Location.UBICACIONES_CAT_OBJ_ID}.{self.Location.f['location']}"] = ubicacion_recorrido
+        recorrido = self.cr.find_one(match, {'answers': 1}, sort=[('updated_at', -1)])
+        valor = ((recorrido or {}).get('answers') or {}).get(self.f['crear_incidencias_automatico'], '')
+        return self.clean_text(self.unlist(valor)) == 'si'
+
+    def create_incidencia_bitacora_from_rondin(self, incidencia, ubicacion='', rondin_id='', origen='Rondín'):
         """
         Crea el registro de la incidencia en self.BITACORA_INCIDENCIAS a partir de una
         incidencia detectada en un check de area del rondin.
         Args:
             incidencia (json): Incidencia en formato original (area, fecha_incidencia, categoria, sub_categoria, incidencia, ...)
+            ubicacion (str): Ubicacion del rondin. Va en el mismo catalogo que el area
+                (AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID); sin ella el registro no sale en el
+                listado de incidencias, que filtra por ubicacion.
+            rondin_id (str): Id del registro del rondin; se guarda como url del registro padre
+                (traceback).
+            origen (str): Texto del campo Origen: "Rondín: <recorrido> | <folio>" (ver origen_rondin_label).
         Return:
             res (json): Respuesta de post_forms_answers
         """
@@ -12836,9 +12977,11 @@ class Accesos(OcrMixin, AccesosModel):
                 self.incidence_fields['incidencia']: incidencia.get('incidencia', ''),
             },
             self.incidence_fields['area_incidencia_catalog']: {
+                self.incidence_fields['ubicacion_incidencia']: ubicacion or '',
                 self.incidence_fields['area_incidencia']: incidencia.get('area', ''),
             },
             self.incidence_fields['estatus']: 'abierto',
+            self.incidence_fields['origen_incidencia']: origen or 'Rondín',
             self.incidence_fields['prioridad_incidencia']: incidencia.get('prioridad_incidencia', 'leve'),
             self.incidence_fields['notificacion_incidencia']: incidencia.get('notificacion_incidencia', 'no'),
             self.incidence_fields['fecha_hora_incidencia']: incidencia.get('fecha_incidencia', ''),
@@ -12846,8 +12989,94 @@ class Accesos(OcrMixin, AccesosModel):
             self.incidence_fields['evidencia_incidencia']: [i for i in incidencia.get('incidente_evidencia', []) if i.get('file_url', '')],
             self.incidence_fields['documento_incidencia']: [i for i in incidencia.get('incidente_documento', []) if i.get('file_url', '')],
         }
+        if rondin_id:
+            answers[self.incidence_fields['url_registro_padre']] = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{rondin_id}"
         metadata.update({'answers': answers})
         return self.lkf_api.post_forms_answers(metadata)
+
+    def origen_rondin_label(self, nombre_recorrido='', folio=''):
+        """
+        Texto del campo Origen de una incidencia generada en un rondin:
+        "Rondín: <nombre del recorrido> | <folio del rondin>". El front reconoce el
+        prefijo "Rondín" para abrir el panel del rondin con url_registro_padre.
+        """
+        partes = [p for p in (nombre_recorrido, folio) if p]
+        return f"Rondín: {' | '.join(partes)}" if partes else 'Rondín'
+
+    def get_ubicacion_rondin(self, record_couch, bitacora_in_lkf):
+        """
+        Ubicacion del rondin. Varios alias comparten el mismo field id, asi que al etiquetar
+        el registro la llave puede salir con cualquiera de ellos; si ninguna trae valor se
+        lee directo del grupo de configuracion del rondin en Mongo.
+        """
+        candidatos = [record_couch.get('ubicacion_rondin')] + [
+            bitacora_in_lkf.get(k) for k in ('incidente_location', 'ubicacion_recorrido', 'ubicacion', 'location')
+        ]
+        for valor in candidatos:
+            valor = self.unlist(valor)
+            if valor and isinstance(valor, str):
+                return valor
+        rondin_id = str(bitacora_in_lkf.get('_id', ''))
+        if ObjectId.is_valid(rondin_id):
+            doc = self.cr.find_one({'_id': ObjectId(rondin_id)}, {'answers': 1}) or {}
+            grupo = (doc.get('answers') or {}).get(self.CONFIGURACION_RECORRIDOS_OBJ_ID, {}) or {}
+            valor = self.unlist(grupo.get(self.f['ubicacion_recorrido'], ''))
+            if valor and isinstance(valor, str):
+                return valor
+        return ''
+
+    def completar_incidencias_bitacora(self, bitacora_in_lkf, incidencias_frescas, ubicacion=''):
+        """
+        Completa los registros de Bitacora de Incidencias que ya se crearon desde este
+        rondin. El registro se crea en el primer sync, cuando los audios (y a veces las
+        fotos) aun no se suben desde el telefono, y despues nadie lo volvia a tocar: se le
+        agregan los archivos que ya tienen url y la ubicacion si quedo vacia.
+        El id sale de la url que el propio sync guardo en el renglon del rondin.
+        """
+        frescas = {}
+        for incidencia in incidencias_frescas:
+            frescas.setdefault(self._incidencia_key(incidencia), incidencia)
+        campos = (
+            ('incidente_evidencia', self.incidence_fields['evidencia_incidencia']),
+            ('incidente_documento', self.incidence_fields['documento_incidencia']),
+        )
+        for existente in bitacora_in_lkf.get('bitacora_rondin_incidencias', []):
+            url = self.unlist(existente.get('url_incidencia_bitacora', '')) or ''
+            incidencia_id = url.rstrip('/').rsplit('/', 1)[-1]
+            fresca = frescas.get(self._incidencia_key(existente))
+            if not fresca or not ObjectId.is_valid(incidencia_id):
+                continue
+            query = {'_id': ObjectId(incidencia_id), 'form_id': self.BITACORA_INCIDENCIAS, 'deleted_at': {'$exists': False}}
+            doc = self.cr.find_one(query, {'answers': 1})
+            if not doc:
+                continue
+            answers_doc = doc.get('answers') or {}
+            sets = {}
+            for campo_fresca, field_id in campos:
+                actuales = answers_doc.get(field_id) or []
+                urls = {a.get('file_url') for a in actuales}
+                nuevos = [a for a in (fresca.get(campo_fresca) or []) if a.get('file_url') and a['file_url'] not in urls]
+                if nuevos:
+                    sets[f'answers.{field_id}'] = list(actuales) + nuevos
+            if ubicacion:
+                catalogo = answers_doc.get(self.incidence_fields['area_incidencia_catalog']) or {}
+                if not self.unlist(catalogo.get(self.incidence_fields['ubicacion_incidencia'], '')):
+                    sets[f"answers.{self.incidence_fields['area_incidencia_catalog']}.{self.incidence_fields['ubicacion_incidencia']}"] = ubicacion
+            if sets:
+                self.cr.update_one(query, {'$set': sets})
+
+    def _url_registro_check(self, check):
+        """
+        URL del registro del check de area. Si el check ya es una fila existente de la
+        bitacora (no trae _id) conserva la url guardada; nunca escribe '.../None'.
+        """
+        check_id = check.get('_id')
+        if check_id:
+            return f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{check_id}"
+        previa = self.unlist(check.get('url_registro_rondin') or '')
+        if isinstance(previa, str) and previa and not previa.rstrip('/').endswith('/None'):
+            return previa
+        return ''
 
     def bitacora_set_area_format(self, bitacora, check):
         """
@@ -12883,14 +13112,15 @@ class Accesos(OcrMixin, AccesosModel):
                 self.f['fecha_inspeccion_area']: fecha,
                 self.f['foto_evidencia_area_rondin']: check.get('foto_evidencia_area', []),
                 self.f['comentario_area_rondin']: check.get('comentario_check_area', check.get('comentario_area_rondin', '')),
-                self.f['url_registro_rondin']: f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{check.get('_id')}",
+                self.f['url_registro_rondin']: self._url_registro_check(check),
+            self.f['url_inspeccion_area_rondin']: (self.unlist(check.get('url_inspeccion') or check.get('url_inspeccion_area_rondin') or '')),
                 self.f['duracion_traslado_area']: 0,
                 }
         return res
 
-    def create_check_area(self, data):
+    def build_check_area_metadata(self, data):
         """
-        Registra Area, realiza check de area
+        Arma el metadata (con answers) del check de area a partir del doc de CouchDB.
         """
         # metadata = self.lkf_api.get_metadata(form_id=self.CHECK_UBICACIONES)
         record = data.get('record',{})
@@ -12965,7 +13195,7 @@ class Accesos(OcrMixin, AccesosModel):
                             self.f['comentario_incidente_bitacora']: incidencia.get('comentario', ''),
                             self.f['incidente_accion']: incidencia.get('accion', ''),
                             self.f['incidente_evidencia']: incidencia.get('evidencia', ''),
-                            self.f['incidente_documento']: incidencia.get('documento', ''),
+                            self.f['incidente_documento']: (incidencia.get('documento') or []) + (incidencia.get('audios') or []),
                         })
                         incidencias_list.append(item)
                     answers[self.f['grupo_incidencias_check']] = incidencias_list
@@ -12977,10 +13207,34 @@ class Accesos(OcrMixin, AccesosModel):
                 continue
 
         metadata.update({'answers':answers})
-        res = self.lkf_api.post_forms_answers(metadata)
-        return res
+        return metadata
 
-    def create_inspeccion(self, data, form_id):
+    def create_check_area(self, data):
+        """
+        Registra Area, realiza check de area
+        """
+        metadata = self.build_check_area_metadata(data)
+        return self.lkf_api.post_forms_answers(metadata)
+
+    def update_check_area(self, data):
+        """
+        Actualiza en Mongo el check de area que ya existe (mismo _id de CouchDB). La app
+        sigue editando el check despues de un primer sync y volver a postear el mismo id
+        solo regresa 'id no unico': sin esto la ultima version (incidencias, comentarios,
+        fotos) nunca llegaba. Los grupos se reescriben completos, como en update_bitacora.
+        """
+        metadata = self.build_check_area_metadata(data)
+        sets = {f'answers.{field_id}': value for field_id, value in metadata['answers'].items()}
+        for key in ('end_timestamp', 'geolocation'):
+            if key in metadata:
+                sets[key] = metadata[key]
+        res = self.cr.update_one(
+            {'_id': ObjectId(metadata['id']), 'form_id': self.CHECK_UBICACIONES, 'deleted_at': {'$exists': False}},
+            {'$set': sets}
+        )
+        return {'status_code': 202 if res.matched_count else 404, 'matched': res.matched_count}
+
+    def build_inspeccion_metadata(self, data, form_id):
         record = data.get('record',{})
         answers = {}
         metadata = self.lkf_api.get_metadata(form_id=form_id)
@@ -13021,8 +13275,8 @@ class Accesos(OcrMixin, AccesosModel):
             value = item.get('valor', '')
             field_type = item.get('tipo', '')
             if field_type == 'checkbox':
-                for idx, item in enumerate(value) if isinstance(value, list) else []:
-                    value[idx] = item.lower().replace(' ', '_')
+                for idx, opt in enumerate(value) if isinstance(value, list) else []:
+                    value[idx] = opt.lower().replace(' ', '_')
             elif field_type == 'radio':
                 if value:
                     value = value.lower().replace(' ', '_')
@@ -13046,9 +13300,30 @@ class Accesos(OcrMixin, AccesosModel):
         if media:
             metadata.update({'media':media})
 
+        return metadata
+
+    def create_inspeccion(self, data, form_id):
+        metadata = self.build_inspeccion_metadata(data, form_id)
         print('va a crear la inpseccion...')
         res = self.lkf_api.post_forms_answers(metadata)
         return res, metadata
+
+    def update_inspeccion(self, inspeccion_id, data, form_id):
+        """
+        Re-sync de un check: actualiza la inspeccion ya creada en vez de crear otra por
+        cada sync. Regresa metadata si la inspeccion existe, o None si hay que crearla.
+        """
+        if not ObjectId.is_valid(str(inspeccion_id)):
+            return None
+        # inspeccion_form_id viene de la app como string; en Mongo form_id es entero
+        form_id_db = int(form_id) if str(form_id).isdigit() else form_id
+        query = {'_id': ObjectId(inspeccion_id), 'form_id': form_id_db, 'deleted_at': {'$exists': False}}
+        if not self.cr.find_one(query, {'_id': 1}):
+            return None
+        metadata = self.build_inspeccion_metadata(data, form_id)
+        sets = {f'answers.{field_id}': value for field_id, value in metadata['answers'].items()}
+        self.cr.update_one(query, {'$set': sets})
+        return metadata
 
     def insert_images_and_comments_into_inspeccion(self, metadata, form_id, record_id):
         """
@@ -13061,7 +13336,8 @@ class Accesos(OcrMixin, AccesosModel):
 
         query = {
             '_id': ObjectId(record_id),
-            'form_id': form_id,
+            # inspeccion_form_id llega como string de la app; en Mongo form_id es entero
+            'form_id': int(form_id) if str(form_id).isdigit() else form_id,
             'deleted_at': {'$exists': False}
         }
         # Primero se revisa que ya tenga el back guardado. media y comments son
@@ -13373,15 +13649,24 @@ class Accesos(OcrMixin, AccesosModel):
         conf_recorrido = {}
         estatus_bitacora_in_couch = data.get('status_user', '')
         nuevas_incidencias_rondin = self.get_incidencias_nuevas_rondin(bitacora_in_lkf, incidencia_for_rondin)
-        for incidencia in nuevas_incidencias_rondin:
+        record_couch = data.get('record', {})
+        ubicacion_rondin = self.get_ubicacion_rondin(record_couch, bitacora_in_lkf)
+        # Solo se crea el registro en Bitacora de Incidencias si el recorrido lo tiene
+        # activado (default apagado). Apagado, la incidencia queda unicamente en el
+        # rondin y un supervisor la crea desde el detalle del rondin (crear_incidencia_desde_rondin).
+        crear_automatico = self.get_crear_incidencias_automatico(record_couch.get('nombre_rondin', ''), ubicacion_rondin)
+        for incidencia in (nuevas_incidencias_rondin if crear_automatico else []):
             if incidencia.get('url_incidencia_bitacora'):
                 # Ya se creo en un intento previo de este mismo sync (reintento por 208)
                 continue
-            res_incidencia = self.create_incidencia_bitacora_from_rondin(incidencia)
+            res_incidencia = self.create_incidencia_bitacora_from_rondin(
+                incidencia, ubicacion=ubicacion_rondin, rondin_id=str(bitacora_in_lkf.get('_id', '')),
+                origen=self.origen_rondin_label(record_couch.get('nombre_rondin', ''), bitacora_in_lkf.get('folio', '')))
             print('res_incidencia', res_incidencia)
             incidencia_id = res_incidencia.get('json', {}).get('id') or res_incidencia.get('json', {}).get('_id')
             if incidencia_id:
                 incidencia['url_incidencia_bitacora'] = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{incidencia_id}"
+        self.completar_incidencias_bitacora(bitacora_in_lkf, incidencia_for_rondin, ubicacion_rondin)
         incidencias_list = self.format_incidencias_to_bitacora(bitacora_in_lkf, incidencia_for_rondin)
         answers[self.f['bitacora_rondin_incidencias']] = incidencias_list
         answers[self.f['hallazgos_inspeccion']] = self.get_hallazgos_from_checks(checks_for_rondin)
@@ -13470,7 +13755,21 @@ class Accesos(OcrMixin, AccesosModel):
             todas_checadas = bool(areas_formateadas) and all(a.get(self.f['fecha_inspeccion_area']) for a in areas_formateadas)
             answers[self.f['estatus_del_recorrido']] = 'realizado' if todas_checadas else 'en_proceso'
 
-        answers[self.CONFIGURACION_RECORRIDOS_OBJ_ID] = conf_recorrido
+        # El catalogo de recorrido exige 'Nombre de Grupo'. Si el registro ya lo trae se
+        # reenvia junto con el resto; si no, no se toca el catalogo (el registro ya lo
+        # tiene desde su creacion) para no provocar un 400 por campo requerido.
+        grupo_key = self.mf.get('nombre_grupo', '638a9ab3616398d2e392a9fa')
+        nombre_grupo = bitacora_in_lkf.get('nombre_grupo') or bitacora_in_lkf.get('grupo_asignado')
+        if nombre_grupo:
+            conf_recorrido[grupo_key] = nombre_grupo
+        if nombre_grupo:
+            answers[self.CONFIGURACION_RECORRIDOS_OBJ_ID] = conf_recorrido
+        # Fechas capturadas en la app (hora local): el rondin de CouchDB manda sobre las que
+        # la bitacora derivo de los checks.
+        if estatus_bitacora_in_couch in ('in_progress', 'completed') and record_couch.get('fecha_inicio'):
+            answers[self.f['fecha_inicio_rondin']] = self._ensure_date_str(record_couch['fecha_inicio'])
+        if estatus_bitacora_in_couch == 'completed' and record_couch.get('fecha_finalizacion'):
+            answers[self.f['fecha_fin_rondin']] = self._ensure_date_str(record_couch['fecha_finalizacion'])
         if not answers.get(self.f['fecha_inicio_rondin']):
             primer_check = next(
                 (a for a in answers.get(self.f['areas_del_rondin'], []) if a.get(self.f['fecha_inspeccion_area'])),
@@ -13511,6 +13810,8 @@ class Accesos(OcrMixin, AccesosModel):
             for epoch, area in areas_con_fecha:
                 area[self.f['duracion_traslado_area']] = round((epoch - first_epoch) / 60, 2)
             fecha_final_epoch = areas_con_fecha[-1][0]
+            if answers.get(self.f['estatus_del_recorrido']) in ('realizado', 'cerrado'):
+                fecha_final_epoch = self.date_2_epoch(answers.get(self.f['fecha_fin_rondin'])) or fecha_final_epoch
             cantidad_inspeccionadas = len(areas_con_fecha)
             answers[self.f['duracion_rondin']] = round((fecha_final_epoch - fecha_inicio_epoch) / 60, 2)
             answers[self.f['porcentaje_obtenido_bitacora']] = str(round((cantidad_inspeccionadas / len(areas_para_metricas)) * 100, 2)) + '%'
@@ -13518,6 +13819,33 @@ class Accesos(OcrMixin, AccesosModel):
 
         comentarios_in_couch = data.get('record', {}).get('comentarios_rondin', [])
         comentarios_in_lkf = bitacora_in_lkf.get('grupo_comentarios_generales', [])
+        f_evid = self.f.get('grupo_comentarios_generales_evidencia')
+        f_doc = self.f.get('grupo_comentarios_generales_documento')
+
+        def _files(lst):
+            return [i for i in (lst or []) if isinstance(i, dict) and i.get('file_url')]
+
+        def _row(fecha, texto, evidencia=None, documento=None):
+            row = {
+                self.f['grupo_comentarios_generales_fecha']: fecha,
+                self.f['grupo_comentarios_generales_texto']: texto,
+            }
+            if f_evid and evidencia:
+                row[f_evid] = evidencia
+            if f_doc and documento:
+                row[f_doc] = documento
+            return row
+
+        # En couch la multimedia que no es imagen (audios, videos, etc.) viene en
+        # 'audios' / 'documento'; en LinkaForm todo eso va al campo Documentos.
+        couch_por_clave = {}
+        for comentario in comentarios_in_couch:
+            clave = (comentario.get('fecha', ''), comentario.get('texto', ''))
+            couch_por_clave[clave] = (
+                _files(comentario.get('evidencia')) + _files(comentario.get('fotos')),
+                _files(comentario.get('documento')) + _files(comentario.get('audios')),
+            )
+
         comentarios_existentes = set()
         comentarios_finales = []
 
@@ -13525,24 +13853,18 @@ class Accesos(OcrMixin, AccesosModel):
             fecha = comentario.get('grupo_comentarios_generales_fecha', '')
             texto = comentario.get('grupo_comentarios_generales_texto', '')
             comentarios_existentes.add((fecha, texto))
-
-        for comentario in comentarios_in_lkf:
-            nuevo_comentario = {
-            self.f['grupo_comentarios_generales_fecha']: comentario.get('grupo_comentarios_generales_fecha', ''),
-            self.f['grupo_comentarios_generales_texto']: comentario.get('grupo_comentarios_generales_texto', '')
-            }
-            comentarios_finales.append(nuevo_comentario)
+            evidencia = comentario.get('grupo_comentarios_generales_evidencia') or couch_por_clave.get((fecha, texto), ([], []))[0]
+            documento = comentario.get('grupo_comentarios_generales_documento') or couch_por_clave.get((fecha, texto), ([], []))[1]
+            comentarios_finales.append(_row(fecha, texto, evidencia, documento))
 
         for comentario in comentarios_in_couch:
             fecha = comentario.get('fecha', '')
             texto = comentario.get('texto', '')
 
             if (fecha, texto) not in comentarios_existentes:
-                nuevo_comentario = {
-                    self.f['grupo_comentarios_generales_fecha']: fecha,
-                    self.f['grupo_comentarios_generales_texto']: texto
-                }
-                comentarios_finales.append(nuevo_comentario)
+                evidencia, documento = couch_por_clave[(fecha, texto)]
+                comentarios_finales.append(_row(fecha, texto, evidencia, documento))
+                comentarios_existentes.add((fecha, texto))
 
         answers[self.f['grupo_comentarios_generales']] = comentarios_finales
         if answers:
@@ -13574,10 +13896,52 @@ class Accesos(OcrMixin, AccesosModel):
             )
             print('res',res)
             if res.get('status_code') in (201, 202):
-                data['status'] = 'received'
+                # Un rondin completado no se cierra (received) mientras falten check_area
+                # que la app ya marco como checados pero que aun no llegan/procesan: se deja
+                # en 'synced' para que el siguiente sync lo reconstruya con el check tardio.
+                pendientes = self.get_check_areas_pendientes(data)
+                if pendientes and not self.rondin_pendientes_vencidos(data):
+                    data['status'] = 'synced'
+                    data['pending_check_areas'] = pendientes
+                    print(f"    [update_bitacora] rondin {data.get('_id')} queda synced, faltan check_area: {pendientes}")
+                else:
+                    data['status'] = 'received'
+                    if pendientes:
+                        data['pending_check_areas'] = pendientes  # vencido: se cierra y queda el rastro
+                    else:
+                        data.pop('pending_check_areas', None)
                 data['inbox'] = False
+                for k in ('last_error', 'missing_fields', 'error_status_code'):
+                    data.pop(k, None)
                 self.cr_db.save(data)
         return res
+
+    # Horas que un rondin completado espera a sus check_area antes de cerrarse sin ellos
+    PENDING_CHECKS_MAX_HOURS = 24
+
+    def get_check_areas_pendientes(self, data):
+        """
+        Areas que el rondin de CouchDB reporta como checadas pero cuyo check_area todavia
+        no esta 'received' (no ha replicado desde la app, o no se ha procesado).
+        Solo aplica a rondines completados; en progreso/pausa los checks llegan solos.
+        """
+        if data.get('status_user') != 'completed':
+            return []
+        pendientes = []
+        for check_area in data.get('record', {}).get('check_areas', []):
+            if not check_area.get('checked') or not check_area.get('check_area_id'):
+                continue
+            if check_area.get('status') not in ('received', 'error', 'not_found'):
+                pendientes.append(check_area.get('area', check_area.get('check_area_id')))
+        return pendientes
+
+    def rondin_pendientes_vencidos(self, data):
+        """True si el rondin lleva mas de PENDING_CHECKS_MAX_HOURS esperando check_area."""
+        updated_at = data.get('updated_at')
+        try:
+            return (time_module.time() - float(updated_at)) > self.PENDING_CHECKS_MAX_HOURS * 3600
+        except (TypeError, ValueError):
+            return False
 
     def update_bitacora_with_retry(self, bitacora_in_lkf, data, incidencia_for_rondin, checks_for_rondin, max_retries=5, base_wait=2):
         """
@@ -14253,6 +14617,47 @@ class Accesos(OcrMixin, AccesosModel):
 
         return stage_results
 
+    PENDING_MEDIA_MAX_HOURS = 72
+    PENDING_MEDIA_MAX_RETRIES = 5
+
+    def reabrir_checks_con_adjuntos_pendientes(self):
+        """
+        Reabre (status 'synced') los checks de area ya recibidos cuyo audio/foto no se pudo
+        subir a Backblaze en su sync. La app replica primero el documento y despues el
+        attachment binario: si el sync corre entre las dos cosas, do_attachments no encuentra
+        el attachment, el nodo se queda con file_path sin file_url y el check se marca
+        'received'. Cuando el attachment ya llego a CouchDB, el siguiente sync lo sube; sin
+        esto nadie volvia a procesar el check.
+        Solo reabre si el attachment ya esta en el documento, dentro de una ventana de
+        PENDING_MEDIA_MAX_HOURS y hasta PENDING_MEDIA_MAX_RETRIES intentos.
+        Return:
+            reabiertos (list): _id de los checks reabiertos
+        """
+        desde = time_module.time() - self.PENDING_MEDIA_MAX_HOURS * 3600
+        reabiertos = []
+        docs = self.cr_db.find({
+            "selector": {
+                "type": "check_area",
+                "status": "received",
+                "status_user": "completed",
+                "updated_at": {"$gt": desde},
+            },
+            "limit": 500
+        })
+        for doc in docs:
+            if doc.get('media_retries', 0) >= self.PENDING_MEDIA_MAX_RETRIES:
+                continue
+            adjuntos = doc.get('_attachments') or {}
+            pendientes = self.find_pending_media_nodes(doc.get('record'))
+            if not any((p['node'].get('name') or p['node'].get('file_name')) in adjuntos for p in pendientes):
+                continue
+            doc['status'] = 'synced'
+            doc['media_retries'] = doc.get('media_retries', 0) + 1
+            self.cr_db.save(doc)
+            reabiertos.append(doc.get('_id'))
+        print(f"[sync_records] checks reabiertos por adjuntos pendientes: {len(reabiertos)}")
+        return reabiertos
+
     def sync_records(self, app_records=[]):
         """
         Obtiene todos los registros de cocuhdb que esten con "status_user": "completed" y los
@@ -14261,6 +14666,10 @@ class Accesos(OcrMixin, AccesosModel):
         print("ACTUALIZACION DE ADDONSSSSSS")
         print("\n" + "="*60)
         print("[sync_records] INICIO")
+        try:
+            self.reabrir_checks_con_adjuntos_pendientes()
+        except Exception as e:
+            print(f"[sync_records] no se pudieron reabrir checks con adjuntos pendientes: {e}")
         record_list = []
         records = self.cr_db.find({
             "selector": {

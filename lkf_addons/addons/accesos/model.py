@@ -345,6 +345,7 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             'nombre_area_salida':'663fb45992f2c5afcfe97ca8',
             'nombre_articulo': '663e4730724f688b3059eb39',
             'nombre_del_recorrido': '6645050d873fc2d733961eba',
+            'crear_incidencias_automatico': '6b054279f621f2130d31d298',
             'nombre_empleado': '62c5ff407febce07043024dd',
             'nombre_estado': '663a7dd6e48382c5b12308ff',
             'nombre_grupo':'638a9ab3616398d2e392a9fa',
@@ -658,6 +659,7 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             'num_doc_identidad': '684c3e026d974f9625e1130b',
             'numero_folio_referencia': '688bc5ef1037e90c4ccd4eb4',
             'origen': '689e391c7ce783d3860f3f0e',
+            'origen_incidencia': '9c20d354ee96a06268e742c9',
             'parentesco': '684c3e026d974f9625e1130a',
             'personas_involucradas_incidencia':'66ec69144a27bb6151a0255b',
             #Grupos Repetitivos
@@ -689,6 +691,7 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             'tipo_persona': '66ec6936fc1f0f3f111d818f',
             'total_deposito_incidencia':'66ec6821ea3c921534b22c30',
             'ubicacion_incidencia': f"{self.mf['ubicacion']}",
+            'url_registro_padre': '8e40e3234a43038cae0eee92',
             'ubicacion_incidencia_catalog': f"{self.AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID}",
             #Robo de cableado
             'valor_estimado': '684c3e6821796d7880117f22',
