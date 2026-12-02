@@ -1799,10 +1799,32 @@ class Accesos(OcrMixin, AccesosModel):
             partes.append(f"{mins} min")
         return ' '.join(partes)
 
-    def do_out(self, qr, location, area, gafete_id=None, record_id=None):
+    def _comentarios_salida(self, comentarios):
+        '''
+            Filas del grupo de comentarios de la bitacora para los comentarios
+            capturados en la salida (tipo 'salida').
+        '''
+        return [
+            {
+                self.bitacora_fields['comentario']: c.get('comentario_pase'),
+                self.bitacora_fields['tipo_comentario']: 'salida',
+            }
+            for c in comentarios or [] if c.get('comentario_pase')
+        ]
+
+    def _patch_bitacora_salida(self, answers, folio):
+        res = self.lkf_api.patch_multi_record(answers=answers, form_id=self.BITACORA_ACCESOS, folios=[folio])
+        if isinstance(res, dict) and res.get('status_code', 200) >= 400:
+            msg = (res.get('json') or {}).get('error') or 'No se pudo registrar la salida.'
+            self.LKFException({"status_code": 400, "msg": msg})
+        return res
+
+    def do_out(self, qr, location, area, gafete_id=None, record_id=None, comentarios=None):
         '''
             Realiza el cambio de estatus de la forma de bitacora, relacionada a la salida, como parametro
             es necesesario enviar el nombre del visitante que es el unico dato qu se encuentra en la forma
+            comentarios: [{'comentario_pase': str}] capturados en la salida; se guardan en la
+            bitacora con tipo 'salida'.
         '''
         response = False
         last_check_out = self.get_last_user_move(qr, location, record_id)
@@ -1841,7 +1863,21 @@ class Accesos(OcrMixin, AccesosModel):
                     },
 
                 }
-                response = self.lkf_api.patch_multi_record( answers=answers, form_id=self.BITACORA_ACCESOS, folios=[folio])
+                # patch_multi_record no acepta el grupo como lista: {-1: fila}
+                #   agrega una fila al final sin tocar las de la entrada. Va una
+                #   fila por patch; la primera viaja con la salida.
+                grupo = self.bitacora_fields['grupo_comentario']
+                filas = self._comentarios_salida(comentarios)
+                if filas:
+                    answers[grupo] = {-1: filas[0]}
+                response = self._patch_bitacora_salida(answers, folio)
+                # La salida ya quedo registrada: si falla un comentario extra no
+                #   se regresa error (el guardia reintentaria una salida hecha).
+                for fila in filas[1:]:
+                    try:
+                        self._patch_bitacora_salida({grupo: {-1: fila}}, folio)
+                    except Exception as e:
+                        print(f"do_out: no se guardo comentario de salida en {folio}: {e}")
         if not response:
             self.LKFException({"status_code":400, "msg":f"El usuario no se encuentra dentro de la Ubicacion: {location}."})
         return response
