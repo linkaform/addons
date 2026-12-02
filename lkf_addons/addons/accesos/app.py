@@ -400,6 +400,17 @@ class Accesos(OcrMixin, AccesosModel):
             autorizado_por = {self.pase_entrada_fields['autorizado_por']:first_name}
         return autorizado_por
 
+    def _forma_pase_tiene_campo(self, field_id):
+        """ True si la forma Pase de Entrada de la cuenta tiene el campo. Si no se
+        puede consultar, False: el dato opcional simplemente no se guarda. """
+        try:
+            forma = self.lkf_api.get_form_id_fields(self.PASE_ENTRADA)
+            forma = forma[0] if isinstance(forma, list) else forma
+            return any(f.get('field_id') == field_id for f in (forma or {}).get('fields', []))
+        except Exception as e:
+            print(f'No se pudo leer la forma de pase de entrada: {e}')
+            return False
+
     def access_pass_create_ics(self, access_pass, answers, ics_invitation=False):
         """
         Crea archivo para envio de invitacion a google calenar
@@ -1036,11 +1047,18 @@ class Accesos(OcrMixin, AccesosModel):
         booth_locations = self.get_booth_locations(area, location)
         location = next((loc for loc in booth_locations if loc in access_pass.get("ubicacion", [])), location)
 
-        # Validación de tolerancia de entrada para pases de fecha fija
+        # Validación de tolerancia de entrada para pases de fecha fija y para
+        # pases de rango con hora de entrada (la cita es cada dia a esa hora)
         fecha_visita = access_pass.get('fecha_de_expedicion')
         if fecha_visita:
             tipo_visita = access_pass.get('tipo_visita_pase', '')
-            if tipo_visita == 'fecha_fija':
+            hora_entrada_pase = str(access_pass.get('hora_entrada_pase') or '')[:8]
+            rango_con_hora = tipo_visita == 'rango_de_fechas' and bool(hora_entrada_pase)
+            if rango_con_hora:
+                if len(hora_entrada_pase) == 5:
+                    hora_entrada_pase += ':00'
+                fecha_visita = f"{fecha_actual.strftime('%Y-%m-%d')} {hora_entrada_pase}"
+            if tipo_visita == 'fecha_fija' or rango_con_hora:
                 config_accesos = self.get_config_accesos()
                 grupo_requisitos = config_accesos.get('requisitos', [])
 
@@ -1781,10 +1799,32 @@ class Accesos(OcrMixin, AccesosModel):
             partes.append(f"{mins} min")
         return ' '.join(partes)
 
-    def do_out(self, qr, location, area, gafete_id=None, record_id=None):
+    def _comentarios_salida(self, comentarios):
+        '''
+            Filas del grupo de comentarios de la bitacora para los comentarios
+            capturados en la salida (tipo 'salida').
+        '''
+        return [
+            {
+                self.bitacora_fields['comentario']: c.get('comentario_pase'),
+                self.bitacora_fields['tipo_comentario']: 'salida',
+            }
+            for c in comentarios or [] if c.get('comentario_pase')
+        ]
+
+    def _patch_bitacora_salida(self, answers, folio):
+        res = self.lkf_api.patch_multi_record(answers=answers, form_id=self.BITACORA_ACCESOS, folios=[folio])
+        if isinstance(res, dict) and res.get('status_code', 200) >= 400:
+            msg = (res.get('json') or {}).get('error') or 'No se pudo registrar la salida.'
+            self.LKFException({"status_code": 400, "msg": msg})
+        return res
+
+    def do_out(self, qr, location, area, gafete_id=None, record_id=None, comentarios=None):
         '''
             Realiza el cambio de estatus de la forma de bitacora, relacionada a la salida, como parametro
             es necesesario enviar el nombre del visitante que es el unico dato qu se encuentra en la forma
+            comentarios: [{'comentario_pase': str}] capturados en la salida; se guardan en la
+            bitacora con tipo 'salida'.
         '''
         response = False
         last_check_out = self.get_last_user_move(qr, location, record_id)
@@ -1823,7 +1863,21 @@ class Accesos(OcrMixin, AccesosModel):
                     },
 
                 }
-                response = self.lkf_api.patch_multi_record( answers=answers, form_id=self.BITACORA_ACCESOS, folios=[folio])
+                # patch_multi_record no acepta el grupo como lista: {-1: fila}
+                #   agrega una fila al final sin tocar las de la entrada. Va una
+                #   fila por patch; la primera viaja con la salida.
+                grupo = self.bitacora_fields['grupo_comentario']
+                filas = self._comentarios_salida(comentarios)
+                if filas:
+                    answers[grupo] = {-1: filas[0]}
+                response = self._patch_bitacora_salida(answers, folio)
+                # La salida ya quedo registrada: si falla un comentario extra no
+                #   se regresa error (el guardia reintentaria una salida hecha).
+                for fila in filas[1:]:
+                    try:
+                        self._patch_bitacora_salida({grupo: {-1: fila}}, folio)
+                    except Exception as e:
+                        print(f"do_out: no se guardo comentario de salida en {folio}: {e}")
         if not response:
             self.LKFException({"status_code":400, "msg":f"El usuario no se encuentra dentro de la Ubicacion: {location}."})
         return response
@@ -3348,6 +3402,11 @@ class Accesos(OcrMixin, AccesosModel):
         if access_pass.get('habilitar_identificacion') is not None:
             answers[self.pase_entrada_fields['habilitar_identificacion']] = access_pass.get('habilitar_identificacion')
         answers[self.pase_entrada_fields['tipo_visita_pase']] = access_pass.get('tipo_visita_pase','fecha_fija')
+        #---Hora de entrada opcional de los pases de rango: se valida en cada dia del rango
+        hora_entrada_pase = access_pass.get('hora_entrada_pase')
+        if (access_pass.get('tipo_visita_pase') == 'rango_de_fechas' and hora_entrada_pase
+                and self._forma_pase_tiene_campo(self.pase_entrada_fields['hora_entrada_pase'])):
+            answers[self.pase_entrada_fields['hora_entrada_pase']] = hora_entrada_pase
         # answers[self.pase_entrada_fields['fecha_fija']] = access_pass.get('fechaFija',now_datetime)
         answers[self.pase_entrada_fields['status_pase']] = access_pass.get('status_pase',"").lower()
         answers[self.pase_entrada_fields['tema_cita']] = access_pass.get('tema_cita',access_pass.get('motivo',"") )
@@ -3513,7 +3572,9 @@ class Accesos(OcrMixin, AccesosModel):
             answers[self.pase_entrada_fields['status_pase']] = 'proceso'
 
         telefono_valor = access_pass.get('telefono', '')
-        telefono_pattern = r'\d{10}' if created_from == 'auto_registro' else r'\+\d{1,3}\d{10}'
+        #---auto_registro (formulario publico por URL) acepta 10 digitos o con
+        #   lada, porque ese front manda el telefono con prefijo como web/app.
+        telefono_pattern = r'(\+\d{1,3})?\d{10}' if created_from == 'auto_registro' else r'\+\d{1,3}\d{10}'
         if telefono_valor and not re.fullmatch(telefono_pattern, telefono_valor):
             raise self.LKFException({
                 'msg': 'El telefono debe contener exactamente 10 digitos, sin letras ni simbolos.',
@@ -5705,6 +5766,7 @@ class Accesos(OcrMixin, AccesosModel):
                 'habilitar_fotografia': {"$ifNull": [f"$answers.{self.pase_entrada_fields['habilitar_fotografia']}", True]},
                 'habilitar_identificacion': {"$ifNull": [f"$answers.{self.pase_entrada_fields['habilitar_identificacion']}", True]},
                 'tipo_visita_pase': f"$answers.{self.mf['tipo_visita_pase']}",     
+                'hora_entrada_pase': f"$answers.{self.mf['hora_entrada_pase']}",
                 'acompanantes': f"$answers.{self.pase_entrada_fields['acompanantes']}",       
                 'acompanantes_grupo': f"$answers.{self.pase_entrada_fields['acompanantes_grupo']}",       
                 'url_padre': f"$answers.{self.pase_entrada_fields['url_padre']}",       
@@ -10321,7 +10383,7 @@ class Accesos(OcrMixin, AccesosModel):
 
     # Campos de la visita que los acompañantes heredan del titular al editarlo.
     CAMPOS_VISITA_ACOMPANANTES = (
-        'tipo_visita_pase', 'fecha_desde_visita', 'fecha_desde_hasta',
+        'tipo_visita_pase', 'fecha_desde_visita', 'fecha_desde_hasta', 'hora_entrada_pase',
         'config_dia_de_acceso', 'config_dias_acceso', 'config_limitar_acceso',
     )
 
