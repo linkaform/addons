@@ -3536,7 +3536,9 @@ class Accesos(OcrMixin, AccesosModel):
             answers[self.pase_entrada_fields['status_pase']] = 'proceso'
 
         telefono_valor = access_pass.get('telefono', '')
-        telefono_pattern = r'\d{10}' if created_from == 'auto_registro' else r'\+\d{1,3}\d{10}'
+        #---auto_registro (formulario publico por URL) acepta 10 digitos o con
+        #   lada, porque ese front manda el telefono con prefijo como web/app.
+        telefono_pattern = r'(\+\d{1,3})?\d{10}' if created_from == 'auto_registro' else r'\+\d{1,3}\d{10}'
         if telefono_valor and not re.fullmatch(telefono_pattern, telefono_valor):
             raise self.LKFException({
                 'msg': 'El telefono debe contener exactamente 10 digitos, sin letras ni simbolos.',
