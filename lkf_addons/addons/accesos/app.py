@@ -7005,6 +7005,7 @@ class Accesos(OcrMixin, AccesosModel):
             match_query["$and"] = facet_conditions
         project = {
                 'folio': '$folio',
+                'created_at': '$created_at',
                 'reporta_incidencia': f"$answers.{self.incidence_fields['reporta_incidencia_catalog']}.{self.incidence_fields['reporta_incidencia']}",
                 'fecha_hora_incidencia':f"$answers.{self.incidence_fields['fecha_hora_incidencia']}",
                 'ubicacion_incidencia': f"$answers.{self.incidence_fields['ubicacion_incidencia_catalog']}.{self.incidence_fields['ubicacion_incidencia']}",
@@ -7076,7 +7077,7 @@ class Accesos(OcrMixin, AccesosModel):
             return r
 
         if limit is not None:
-            page = self.facet_list_page(match_query, project, {'folio': -1}, limit, skip)
+            page = self.facet_list_page(match_query, project, {'created_at': -1}, limit, skip)
             page['records'] = [format_incidencia(r) for r in self.format_cr(page['records'])]
             return page
 
@@ -7084,7 +7085,7 @@ class Accesos(OcrMixin, AccesosModel):
         query = [
             {'$match': match_query },
             {'$project': project},
-            {'$sort':{'folio':-1}}
+            {'$sort':{'created_at':-1}}
         ]
         result = self.format_cr_result(self.cr.aggregate(query))
         return [format_incidencia(r) for r in self.format_cr(result)]
@@ -12880,7 +12881,7 @@ class Accesos(OcrMixin, AccesosModel):
         valor = ((recorrido or {}).get('answers') or {}).get(self.f['crear_incidencias_automatico'], '')
         return self.clean_text(self.unlist(valor)) == 'si'
 
-    def create_incidencia_bitacora_from_rondin(self, incidencia, ubicacion='', rondin_id=''):
+    def create_incidencia_bitacora_from_rondin(self, incidencia, ubicacion='', rondin_id='', origen='Rondín'):
         """
         Crea el registro de la incidencia en self.BITACORA_INCIDENCIAS a partir de una
         incidencia detectada en un check de area del rondin.
@@ -12890,7 +12891,8 @@ class Accesos(OcrMixin, AccesosModel):
                 (AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID); sin ella el registro no sale en el
                 listado de incidencias, que filtra por ubicacion.
             rondin_id (str): Id del registro del rondin; se guarda como url del registro padre
-                (traceback). El origen queda siempre como 'Rondín'.
+                (traceback).
+            origen (str): Texto del campo Origen: "Rondín: <recorrido> | <folio>" (ver origen_rondin_label).
         Return:
             res (json): Respuesta de post_forms_answers
         """
@@ -12917,7 +12919,7 @@ class Accesos(OcrMixin, AccesosModel):
                 self.incidence_fields['area_incidencia']: incidencia.get('area', ''),
             },
             self.incidence_fields['estatus']: 'abierto',
-            self.incidence_fields['origen_incidencia']: 'Rondín',
+            self.incidence_fields['origen_incidencia']: origen or 'Rondín',
             self.incidence_fields['prioridad_incidencia']: incidencia.get('prioridad_incidencia', 'leve'),
             self.incidence_fields['notificacion_incidencia']: incidencia.get('notificacion_incidencia', 'no'),
             self.incidence_fields['fecha_hora_incidencia']: incidencia.get('fecha_incidencia', ''),
@@ -12929,6 +12931,15 @@ class Accesos(OcrMixin, AccesosModel):
             answers[self.incidence_fields['url_registro_padre']] = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{rondin_id}"
         metadata.update({'answers': answers})
         return self.lkf_api.post_forms_answers(metadata)
+
+    def origen_rondin_label(self, nombre_recorrido='', folio=''):
+        """
+        Texto del campo Origen de una incidencia generada en un rondin:
+        "Rondín: <nombre del recorrido> | <folio del rondin>". El front reconoce el
+        prefijo "Rondín" para abrir el panel del rondin con url_registro_padre.
+        """
+        partes = [p for p in (nombre_recorrido, folio) if p]
+        return f"Rondín: {' | '.join(partes)}" if partes else 'Rondín'
 
     def get_ubicacion_rondin(self, record_couch, bitacora_in_lkf):
         """
@@ -13586,7 +13597,9 @@ class Accesos(OcrMixin, AccesosModel):
             if incidencia.get('url_incidencia_bitacora'):
                 # Ya se creo en un intento previo de este mismo sync (reintento por 208)
                 continue
-            res_incidencia = self.create_incidencia_bitacora_from_rondin(incidencia, ubicacion=ubicacion_rondin, rondin_id=str(bitacora_in_lkf.get('_id', '')))
+            res_incidencia = self.create_incidencia_bitacora_from_rondin(
+                incidencia, ubicacion=ubicacion_rondin, rondin_id=str(bitacora_in_lkf.get('_id', '')),
+                origen=self.origen_rondin_label(record_couch.get('nombre_rondin', ''), bitacora_in_lkf.get('folio', '')))
             print('res_incidencia', res_incidencia)
             incidencia_id = res_incidencia.get('json', {}).get('id') or res_incidencia.get('json', {}).get('_id')
             if incidencia_id:
