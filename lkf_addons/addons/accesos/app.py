@@ -1645,6 +1645,22 @@ class Accesos(OcrMixin, AccesosModel):
             return self.LKFException({"title": "Advertencia", "msg":"El guardia NO tiene permisos sobre el formulario de cierre de casetas"})
         return response
 
+    def guard_user_id(self, guard):
+        """
+        Id de usuario de un guardia del check-in de caseta. Los check-ins creados desde
+        addons lo guardan en `id_usuario` y los de sanic en `user_id_jefes`; se acepta cualquiera.
+        """
+        ap = guard.get(self.CONF_AREA_EMPLEADOS_AP_CAT_OBJ_ID, {}) or {}
+        return self.unlist(ap.get(self.mf['id_usuario']) or ap.get(self.f['user_id_jefes']))
+
+    def same_user_id(self, user_id):
+        """Normaliza un id de usuario a int para compararlo (puede llegar como str o en lista)."""
+        user_id = self.unlist(user_id)
+        try:
+            return int(user_id)
+        except (TypeError, ValueError):
+            return None
+
     def do_checkout(self, checkin_id=None, location=None, area=None, guards=[], forzar=False, comments=False, fotografia=[], guard_id=None):
         """
         Se encarga de hacer el check out de un empleado.
@@ -1694,13 +1710,24 @@ class Accesos(OcrMixin, AccesosModel):
             for guard in rec_guards
             if not guard.get(self.checkin_fields['checkout_date'])
         )
+        actual_guard_id = self.same_user_id(user_id)
         for guard in rec_guards:
             fecha_cierre_turno = guard.get(self.checkin_fields['checkout_date'])
-            guard_id = self.unlist(guard.get(self.CONF_AREA_EMPLEADOS_AP_CAT_OBJ_ID, {}).get(self.mf['id_usuario']))
-            actual_guard_id = user_id
-            if not fecha_cierre_turno and guards_in > 1 and guard_id == actual_guard_id:
-                resp = self.do_checkout_aux_guard(user_id=guard_id, checkin_id=checkin_id, guards=[actual_guard_id], location=location, area=area, fotografia=fotografia)
+            guard_id = self.guard_user_id(guard)
+            if not fecha_cierre_turno and guards_in > 1 and self.same_user_id(guard_id) == actual_guard_id:
+                resp = self.do_checkout_aux_guard(user_id=guard_id, checkin_id=checkin_id, guards=[self.same_user_id(guard_id)], location=location, area=area, fotografia=fotografia)
                 return resp
+
+        #! Quien cierra ya no esta dentro (p. ej. le dio dos veces a "Cerrar turno") y siguen
+        #! guardias en la caseta: no se cierra la caseta completa salvo que sea un cierre forzado.
+        caller_inside = any(
+            not guard.get(self.checkin_fields['checkout_date'])
+            and self.same_user_id(self.guard_user_id(guard)) == actual_guard_id
+            for guard in rec_guards
+        )
+        if not guards and not forzar and guards_in > 0 and not caller_inside:
+            msg = "Tu turno ya está cerrado. La caseta no se cerró porque todavía hay guardias dentro."
+            return self.LKFException({"msg": msg, "title": "Advertencia"})
 
         if not guards:
             checkin_answers[self.checkin_fields['commentario_checkin_caseta']] = \
@@ -1717,7 +1744,7 @@ class Accesos(OcrMixin, AccesosModel):
 
         #! Guardias que siguen dentro: son a los que este checkout les cierra el turno.
         open_guard_ids = [
-            self.unlist(guard.get(self.CONF_AREA_EMPLEADOS_AP_CAT_OBJ_ID, {}).get(self.mf['id_usuario']))
+            self.guard_user_id(guard)
             for guard in rec_guards
             if not guard.get(self.checkin_fields['checkout_date'])
         ]
@@ -2294,8 +2321,7 @@ class Accesos(OcrMixin, AccesosModel):
         checkin[self.f['guard_group']] = checkin.get(self.f['guard_group'],[])
         if checkin_type == 'out':
             for guard in checkin[self.f['guard_group']]:
-                user_id = int(self.unlist(guard.get(self.CONF_AREA_EMPLEADOS_AP_CAT_OBJ_ID,{})\
-                    .get(self.mf['id_usuario'],0)))
+                user_id = int(self.guard_user_id(guard) or 0)
                 if guard[self.checkin_fields['checkin_status']] != checkin_status:
                     if not employee_list:
                         guard[self.checkin_fields['checkin_status']] = checkin_status
