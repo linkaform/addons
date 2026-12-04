@@ -9,8 +9,8 @@
         <message>¡Su información fue capturada!</message>
         <redirect_url>default</redirect_url>
     </confirmation>
-    <created_at>1795562524.0</created_at>
-    <description>version: 1795562524</description>
+    <created_at>1796324120.0</created_at>
+    <description>version: 1796324120</description>
     <edit_public_records>False</edit_public_records>
     <edit_registers>True</edit_registers>
     <element_ids>[]</element_ids>
@@ -4209,7 +4209,7 @@
                     <grading_criteria>{}</grading_criteria>
                     <group>None</group>
                     <groups_fields>[]</groups_fields>
-                    <help_text />
+                    <help_text>Pendiente = esperando que el contratista acepte (sincronización entre cuentas).</help_text>
                     <label>Estatus manual</label>
                     <number_type>None</number_type>
                     <options>
@@ -4225,6 +4225,12 @@
                             <selected>False</selected>
                             <value>cancelado</value>
                         </item>
+                        <item>
+                            <label>Pendiente</label>
+                            <points>None</points>
+                            <selected>False</selected>
+                            <value>pendiente</value>
+                        </item>
                     </options>
                     <properties>
                         <body_payload>[]</body_payload>
@@ -4237,7 +4243,7 @@
                         <fieldId>[]</fieldId>
                         <file_name />
                         <file_name_array>[]</file_name_array>
-                        <help_text>False</help_text>
+                        <help_text>True</help_text>
                         <icon>{}</icon>
                         <image_origin>None</image_origin>
                         <input_parameter>[]</input_parameter>
@@ -4395,6 +4401,12 @@
                             <points>None</points>
                             <selected>False</selected>
                             <value>cancelado</value>
+                        </item>
+                        <item>
+                            <label>Pendiente</label>
+                            <points>None</points>
+                            <selected>False</selected>
+                            <value>pendiente</value>
                         </item>
                     </options>
                     <properties>
@@ -5191,5 +5203,5 @@
         <seconds_to_expire>None</seconds_to_expire>
         <welcome_text>None</welcome_text>
     </timer_config>
-    <updated_at>1795562524.0</updated_at>
+    <updated_at>1796324120.0</updated_at>
 </lkf>
