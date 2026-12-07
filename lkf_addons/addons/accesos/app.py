@@ -61,6 +61,12 @@ Al utilizar `super()` en el método `__init__()`, heredamos las variables de con
 Además, se pueden heredar funciones de cualquier clase antecesora usando el método `super()`.
 '''
 
+#! Marca que pone el kiosko facial (Sanic) en `properties` cuando inicia o cierra el turno
+#! de un empleado: el registro lo crea la sesion del kiosko, pero es de ese empleado.
+KIOSKO_PROP = 'kiosko_facial'
+_KIOSK_USERS_CACHE = {}  # account_id -> (user_ids, expira)
+
+
 class Accesos(OcrMixin, AccesosModel):
 
     def __init__(self, settings, folio_solicitud=None, sys_argv=None, use_api=False, **kwargs):
@@ -1661,6 +1667,65 @@ class Accesos(OcrMixin, AccesosModel):
         except (TypeError, ValueError):
             return None
 
+    def kiosk_user_ids(self):
+        """
+        Usuarios kiosko de la cuenta: los que tienen la key de menu `kiosko_facial` en su
+        ultimo registro de Configuracion de Menus. Solo sus registros pueden traer una marca
+        de kiosko valida; cualquier cliente puede escribir `properties` al crear un registro.
+        Cache de 60 s por cuenta.
+        """
+        now = time_module.time()
+        hit = _KIOSK_USERS_CACHE.get(self.account_id)
+        if hit and hit[1] > now:
+            return hit[0]
+        mf = self.menu_form_fields
+        rows = self.cr.aggregate([
+            {"$match": {"form_id": self.MENUS_FORM, "deleted_at": {"$exists": False}}},
+            {"$sort": {"_id": -1}},
+            {"$group": {
+                "_id": f"$answers.{self.USUARIOS_OBJ_ID}.{mf['usuario_id']}",
+                "keys": {"$first": f"$answers.{mf['elementos']}.{self.MENUS_CATALOG_OBJ_ID}.{mf['key']}"},
+            }},
+        ])
+        ids = []
+        for row in rows:
+            keys = [self.unlist(k) for k in (row.get('keys') or [])]
+            uid = self.same_user_id(row.get('_id'))
+            if uid and KIOSKO_PROP in keys:
+                ids.append(uid)
+        _KIOSK_USERS_CACHE[self.account_id] = (ids, now + 60)
+        return ids
+
+    def owner_match(self, user_id):
+        """
+        Filtro de Mongo para "registro de este usuario": lo creo el, o lo creo un usuario
+        kiosko a su nombre (properties.kiosko_facial.user_id). Acepta un id o una lista.
+        La marca solo cuenta si quien creo el registro es usuario kiosko; los registros que
+        un kiosko hizo a nombre de otro ya no cuentan como del kiosko.
+        """
+        value = {'$in': list(user_id)} if isinstance(user_id, (list, tuple, set)) else user_id
+        kiosks = self.kiosk_user_ids()
+        return {'$or': [
+            {'created_by_id': value, '$or': [
+                {f'properties.{KIOSKO_PROP}.user_id': {'$exists': False}},
+                {'created_by_id': {'$nin': kiosks}},
+            ]},
+            {f'properties.{KIOSKO_PROP}.user_id': value, 'created_by_id': {'$in': kiosks}},
+        ]}
+
+    def owner_fields(self):
+        """Proyeccion del dueno real: el empleado de la marca si la puso un usuario kiosko; si no, quien lo creo."""
+        marca = f'$properties.{KIOSKO_PROP}'
+        valida = {'$and': [
+            {'$ne': [{'$ifNull': [f'{marca}.user_id', None]}, None]},
+            {'$in': ['$created_by_id', self.kiosk_user_ids()]},
+        ]}
+        return {
+            'created_by_id': {'$cond': [valida, f'{marca}.user_id', '$created_by_id']},
+            'created_by_name': {'$cond': [valida, f'{marca}.name', '$created_by_name']},
+            'created_by_email': {'$cond': [valida, f'{marca}.email', '$created_by_email']},
+        }
+
     def do_checkout(self, checkin_id=None, location=None, area=None, guards=[], forzar=False, comments=False, fotografia=[], guard_id=None):
         """
         Se encarga de hacer el check out de un empleado.
@@ -1774,7 +1839,7 @@ class Accesos(OcrMixin, AccesosModel):
                 f"answers.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.f['location']}": location,
                 f"answers.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.f['area']}": area,
                 f"answers.{self.f['fecha_cierre_turno']}": {"$exists": False},
-                "created_by_id": guard,
+                **self.owner_match(guard),
             }},
             {"$sort": {"created_at": -1}},
             {"$project": {
@@ -4035,7 +4100,7 @@ class Accesos(OcrMixin, AccesosModel):
             {"$match": {
                 "deleted_at": {"$exists": False},
                 "form_id": self.REGISTRO_ASISTENCIA,
-                "created_by_id": user_id,
+                **self.owner_match(user_id),
             }},
             {"$sort": {"created_at": -1}},
             {"$limit": 1},
@@ -5959,7 +6024,7 @@ class Accesos(OcrMixin, AccesosModel):
 
         unwind_query = {f"answers.{self.f['guard_group']}.{self.CONF_AREA_EMPLEADOS_AP_CAT_OBJ_ID}.{self.mf['id_usuario']}": {"$exists":True}}
         if as_shift:
-            match_query.update({'created_by_id':user_id})
+            match_query.update(self.owner_match(user_id))
             query = [
                 {'$match': match_query },
                 {'$sort':{'created_at':-1}},
@@ -8563,7 +8628,7 @@ class Accesos(OcrMixin, AccesosModel):
         match_query = {
             "deleted_at":{"$exists":False},
             "form_id": self.CHECKIN_CASETAS,
-            "created_by_id": user_id
+            **self.owner_match(user_id),
             }
         query = [
             {'$match': match_query },
@@ -13519,9 +13584,7 @@ class Accesos(OcrMixin, AccesosModel):
             }},
             {"$project": {
                 "_id": 0,
-                "created_by_id": 1,
-                "created_by_name": 1,
-                "created_by_email": 1
+                **self.owner_fields(),
             }}
         ]
         response = self.format_cr(self.cr.aggregate(query))
