@@ -8039,6 +8039,8 @@ class Accesos(OcrMixin, AccesosModel):
             'fecha_entregado_paqueteria': f"$answers.{qf['fecha_entregado_paqueteria']}",
             'estatus_paqueteria': f"$answers.{qf['estatus_paqueteria']}",
             'entregado_a_paqueteria': f"$answers.{qf['entregado_a_paqueteria']}",
+            'fotografia_entrega_paqueteria': f"$answers.{qf['fotografia_entrega_paqueteria']}",
+            'firma_entrega_paqueteria': f"$answers.{qf['firma_entrega_paqueteria']}",
             'proveedor': f"$answers.{qf['proveedor_cat']}.{qf['proveedor']}",
             'quien_recibe_otro': f"$answers.{qf['quien_recibe_otro']}",
         }
