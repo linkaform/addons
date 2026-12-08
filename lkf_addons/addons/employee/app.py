@@ -233,7 +233,7 @@ class Employee(Base):
     }
 
     def _regex_palabra_flexible(self, palabra):
-        """
+        r"""
         Regex de una palabra completa, sin importar mayusculas ni acentos.
         'ana' -> '(^|\s)[aáàäâAÁÀÄÂ][nñNÑ][aáàäâAÁÀÄÂ](\s|$)'
         """
