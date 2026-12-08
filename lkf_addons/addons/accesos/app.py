@@ -528,6 +528,10 @@ class Accesos(OcrMixin, AccesosModel):
             if not employee and phone:
                 employee = self.Employee.get_employee_data(phone=phone, get_one=True)
 
+            if not employee and name:
+                # Nombre incompleto o con otros acentos: solo si hay un unico empleado que coincide.
+                employee = self.Employee.get_employee_by_name_flexible(name)
+
             if employee:
                 visita_set = self.visita_a_set_format(employee)
             if visita_set:
