@@ -22,7 +22,7 @@ Pasos (se detiene en el primero que falla en rojo):
          la de lkf-sanic-apps), si existe (local o en origin): se evalua;
        - si no, origin/master: no lo tocaste, solo se usa para probar.
   2. Compilar los .py cambiados.                                    bloquea
-  3. ruff --select E9,F63,F7,F82 en los .py cambiados.              bloquea
+  3. ruff --select E9,F63,F7,F82,W605 en los .py cambiados.         bloquea
   4. pytest -m unit de unit/test_unit_cases.py de las secciones      bloquea
      tocadas, por back y suite. Cada test_unit_cases.py trae los
      unitarios principales de la seccion (maximo 10) y en C10_TRIGGERS las
@@ -73,7 +73,7 @@ IMAGE = {"addons": "linkaform/lkf_test:develop", "sanic": "linkaform/sanic-app:t
 SP = "/usr/local/lib/python3.12/site-packages"
 SANIC = "/srv/lkf-sanic-app"
 TEST_ACCOUNT = 10
-RUFF_RULES = "E9,F63,F7,F82"
+RUFF_RULES = "E9,F63,F7,F82,W605"
 TRIGGERS_FILE = "test_unit_cases.py"
 RUNNER = ("bin/lkf_test.py", "bin/lkf_changes.py")   # de addons: si cambian, corren todos los unitarios
 REPOS = ("addons", "modules", "lkf-sanic-apps", "sdk-modules-sanic")
