@@ -11,13 +11,15 @@ LABEL maintainer="Linkaform"
 RUN apt-get update && \
     apt-get -y install \
     curl \
+    dnsutils \
     gcc \
-    gpg \
     git \
-    libpq-dev \
+    gpg \
     libffi-dev \
+    libpq-dev \
     poppler-utils \
     python3-psycopg2 \
+    strace \
     vim
 
 #mongo 6.0 tools
