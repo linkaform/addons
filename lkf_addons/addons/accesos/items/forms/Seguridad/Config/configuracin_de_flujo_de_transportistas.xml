@@ -187,6 +187,12 @@
                             <value>inspeccion_materiales</value>
                         </item>
                         <item>
+                            <label>Desglose Materiales</label>
+                            <points>None</points>
+                            <selected>False</selected>
+                            <value>desglose_materiales</value>
+                        </item>
+                        <item>
                             <label>Inspeccion Salida</label>
                             <points>None</points>
                             <selected>False</selected>

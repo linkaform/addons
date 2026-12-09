@@ -911,6 +911,8 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             'fecha_entregado_paqueteria': '67e4652619b4be1c5a76a487',
             'fecha_recibido_paqueteria': '67e4652619b4be1c5a76a486',
             'fotografia_paqueteria': "67e46624da3191c5ef4ab6d0",
+            'fotografia_entrega_paqueteria': "6b186bb1efa9706ca79be7d7",
+            'firma_entrega_paqueteria': "6b186bb1efa9706ca79be7d8",
             'guardado_en_paqueteria': f"{self.LOCKERS_CAT_OBJ_ID}.{self.mf['locker_id']}",
             'proveedor':'667468e3e577b8b98c852aaa',
             'proveedor_cat':f"{self.PROVEEDORES_CAT_OBJ_ID}",

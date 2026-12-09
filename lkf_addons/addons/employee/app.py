@@ -12,7 +12,7 @@ Se permite la redistribución y el uso en formas de código fuente y binario, co
 
 '''
 
-import sys, simplejson, re
+import sys, simplejson, re, unicodedata
 
 from linkaform_api import settings
 from lkf_addons.addons.base.app import Base
@@ -226,6 +226,57 @@ class Employee(Base):
             ]
         res = self.format_cr_result(self.cr.aggregate(query), get_one=get_one)
         return res 
+
+    # Variantes por letra para comparar sin importar acentos ni dieresis.
+    _VARIANTES_LETRA = {
+        'a': 'aáàäâ', 'e': 'eéèëê', 'i': 'iíìïî', 'o': 'oóòöô', 'u': 'uúùüû', 'n': 'nñ',
+    }
+
+    def _regex_palabra_flexible(self, palabra):
+        r"""
+        Regex de una palabra completa, sin importar mayusculas ni acentos.
+        'ana' -> '(^|\s)[aáàäâAÁÀÄÂ][nñNÑ][aáàäâAÁÀÄÂ](\s|$)'
+        """
+        partes = []
+        for letra in palabra:
+            variantes = self._VARIANTES_LETRA.get(letra)
+            partes.append(f"[{variantes}{variantes.upper()}]" if variantes else re.escape(letra))
+        return r'(^|\s)' + ''.join(partes) + r'(\s|$)'
+
+    def get_employee_by_name_flexible(self, name, min_palabras=2):
+        """
+        Busca un empleado activo cuyo nombre contenga todas las palabras de
+        `name`, sin importar mayusculas, acentos ni el orden. Sirve cuando el
+        nombre capturado no es exacto: "Brenda Uribe Salinas" encuentra a
+        "Brenda Janeth Uribe Salinas".
+
+        Solo regresa al empleado si hay UNO que coincide; si hay varios (o
+        ninguno) regresa {} para no asignar a la persona equivocada. Pide al
+        menos `min_palabras` palabras para no empatar con un solo nombre.
+        """
+        if not name:
+            return {}
+        texto = unicodedata.normalize('NFKD', str(name).lower())
+        texto = ''.join(c for c in texto if not unicodedata.combining(c))
+        palabras = [p for p in re.split(r'\s+', texto.strip()) if p]
+        if len(palabras) < min_palabras:
+            return {}
+        campo = f"answers.{self.f['worker_name']}"
+        match_query = {
+            "deleted_at": {"$exists": False},
+            "form_id": self.EMPLEADOS,
+            "$and": [{campo: {"$regex": self._regex_palabra_flexible(p), "$options": "i"}} for p in palabras],
+        }
+        match_query.update(self._get_match_q(self.employee_fields['estatus_dentro_empresa'], 'activo'))
+        query = [
+            {'$match': match_query},
+            {'$limit': 2},
+            {'$project': self.project_format(self.employee_fields)},
+            ]
+        res = self.format_cr_result(self.cr.aggregate(query))
+        if len(res) != 1:
+            return {}
+        return res[0]
 
     def get_user_booth(self, search_default=True, turn_areas=True, **kwargs):
         """
