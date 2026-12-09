@@ -20,6 +20,7 @@ services:
     # command: pytest
     stdin_open: true
     tty: true
+    dns: 10.128.10.2
 
   lkf-do-test:
     restart: "no"

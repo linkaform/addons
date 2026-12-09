@@ -157,20 +157,22 @@ _start_addons(){
   echo "the command for was " $1
   case $1 in
     test)
+    shift 4 
       cd test/docker
-      echo starting testr5...
-      containerID=$(docker ps | grep lkf-test | awk '{print $1}')
-      echo container... $containerID
-      if [ -z "$containerID" ]; then
+      echo starting testr5... "$@"
+      docker compose run --rm -i "$@" lkf-test /bin/bash
+      #containerID=$(docker ps | grep lkf-test | awk '{print $1}')
+      #echo container... $containerID
+      #if [ -z "$containerID" ]; then
         echo "creating new TEST container" 
-        docker stop lkf-test && docker rm lkf-test
-        docker compose up -d lkf-test && \
-        docker exec -it lkf-test bash
-      else
-        echo "Joinign existing TEST container... "
-        echo "Happy testing ;)"
-        docker exec -it $containerID bash ;
-        fi
+        #docker stop lkf-test && docker rm lkf-test
+        #docker compose up -d lkf-test && \
+        #docker exec -it lkf-test bash
+     # else
+        #echo "Joinign existing TEST container... "
+        #echo "Happy testing ;)"
+        #docker exec -it $containerID bash ;
+        #fi
     ;;
     addons)
       containerID=$(docker ps | grep lkf-addons | awk '{print $1}')
@@ -437,7 +439,7 @@ case "$Acction" in
   ;;
   start)
     echo "Addons" $API_VOL
-    _start_addons $Service $API_VOL
+    _start_addons $Service $API_VOL "$@"
   ;;
   build)
     Account_id=$Branch
