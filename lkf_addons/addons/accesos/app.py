@@ -10787,6 +10787,12 @@ class Accesos(OcrMixin, AccesosModel):
                 answers[self.pase_entrada_fields['acompanantes_grupo']] = grupo
                 answers[self.pase_entrada_fields['acompanantes']] = len(grupo)
 
+        #---Estatus por vigencia: el front manda el estatus que ya traia el pase,
+        #   sin evaluarlo; aqui se corrige si las fechas lo cambian.
+        status_vigencia = self._status_pase_editado(parent_id, answers, now_datetime)
+        if status_vigencia:
+            answers[self.pase_entrada_fields['status_pase']] = status_vigencia
+
         if answers or folio:
             metadata = self.lkf_api.get_metadata(form_id=self.PASE_ENTRADA)
             metadata.update(self.get_record_by_folio(folio, self.PASE_ENTRADA, select_columns={'_id':1}, limit=1))
@@ -10823,6 +10829,59 @@ class Accesos(OcrMixin, AccesosModel):
             return res
         else:
             self.LKFException('No se mandarón parametros para actualizar')
+
+    def _status_pase_editado(self, qr_code, answers, now_datetime):
+        """
+        Estatus de un pase editado desde update_full_pass segun su vigencia.
+
+        - Cancelado no se toca.
+        - Vigencia (fecha_desde_hasta) ya pasada: vencido.
+        - Estaba vencido y la nueva vigencia sigue en pie: se reevalua con los
+          mismos criterios que update_pass (auto activacion, requerimientos,
+          autorizacion), asi que puede quedar activo, por_autorizar o proceso.
+        - Cualquier otro caso regresa None: se queda el estatus que mando el front.
+        """
+        if not qr_code:
+            return None
+        status_field = self.pase_entrada_fields['status_pase']
+        hasta_field = self.pase_entrada_fields['fecha_desde_hasta']
+        try:
+            pass_selected = self.get_detail_access_pass(qr_code=qr_code, get_answers=True) or {}
+        except Exception as e:
+            print(f"DEBUG STATUS EDITADO ERROR: {e}")
+            return None
+        answers_previos = pass_selected.get('answers') or {}
+
+        def _status(value):
+            return str(self.unlist(value) or '').strip().lower()
+
+        status_previo = _status(answers_previos.get(status_field))
+        if 'cancelado' in (status_previo, _status(answers.get(status_field))):
+            return None
+
+        vigencia = answers.get(hasta_field) or answers_previos.get(hasta_field)
+        if isinstance(vigencia, datetime):
+            vigencia = vigencia.strftime('%Y-%m-%d %H:%M:%S')
+        vigencia = str(vigencia or '').strip()
+        if not vigencia:
+            return None
+        if len(vigencia) == 10:
+            vigencia = f"{vigencia} 23:59:59"
+
+        if vigencia < now_datetime:
+            return 'vencido'
+        if status_previo != 'vencido':
+            return None
+
+        new_answers = deepcopy(answers_previos)
+        new_answers.update(answers)
+        habilitar_context = {
+            'habilitar_fotografia': new_answers.get(self.pase_entrada_fields['habilitar_fotografia']),
+            'habilitar_identificacion': new_answers.get(self.pase_entrada_fields['habilitar_identificacion']),
+        }
+        requerimientos = self.get_requerimientos_pase(new_answers, access_pass=habilitar_context)
+        return (self._status_auto_activacion(new_answers, requerimientos=requerimientos)
+                or self.access_pass_set_status(new_answers, requerimientos=requerimientos))
 
     def update_active_pass(self, folio=None, qr_code=None, update_obj={}):
         pass_selected= self.get_detail_access_pass(qr_code=qr_code)
