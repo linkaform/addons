@@ -7391,6 +7391,10 @@ class Accesos(OcrMixin, AccesosModel):
 
         if inActive == "true":
             match_query[f"answers.{self.pase_entrada_fields['status_pase']}"] = {"$ne": "activo"}
+        elif status == 'activo':
+            #---"por autorizar" cuenta como activo (do_access lo deja entrar), asi
+            #   que tambien sale en la lista de pases activos de la caseta.
+            match_query[f"answers.{self.pase_entrada_fields['status_pase']}"] = {"$in": ['activo', 'por_autorizar']}
         else:
             match_query[f"answers.{self.pase_entrada_fields['status_pase']}"] = status
 
