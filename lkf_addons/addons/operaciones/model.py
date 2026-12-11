@@ -11,6 +11,10 @@ class OperacionesModel(Base):
 
         # Forms
         self.TAREAS_FORM = self.lkm.form_id('tareas', 'id')
+        # Configuración de Tareas: un registro por cuenta con los roles supervisores
+        # (grupo con el catálogo Rol de base: ROL_CAT_OBJ_ID y self.f['rol'] ya
+        # vienen de Base). Si hay más de un registro, se usa el más reciente.
+        self.CONFIGURACION_TAREAS_FORM = self.lkm.form_id('configuracion_de_tareas', 'id')
 
         # Catálogos
         # Responsable usa el catálogo empleados del módulo employee; su field_id en la
@@ -18,6 +22,19 @@ class OperacionesModel(Base):
         self.EMPLEADOS_CAT        = self.lkm.catalog_id('empleados')
         self.EMPLEADOS_CAT_ID     = self.EMPLEADOS_CAT.get('id')
         self.EMPLEADOS_CAT_OBJ_ID = self.EMPLEADOS_CAT.get('obj_id')
+        # Lugar de la tarea: bloque del catálogo Áreas de las Ubicaciones (módulo location),
+        # el mismo de "Lugar del incidente" de Incidencias. En la forma su field_id es el
+        # obj_id del catálogo y los subcampos son self.f['ubicacion'] y self.f['area'] (Base).
+        # Respuesta: {AREAS_UBICACIONES_CAT_OBJ_ID: {self.f['ubicacion']: ..., self.f['area']: ...}}
+        self.AREAS_UBICACIONES_CAT        = self.lkm.catalog_id('areas_de_las_ubicaciones')
+        self.AREAS_UBICACIONES_CAT_ID     = self.AREAS_UBICACIONES_CAT.get('id')
+        self.AREAS_UBICACIONES_CAT_OBJ_ID = self.AREAS_UBICACIONES_CAT.get('obj_id')
+        # Especialidades (operaciones/items/catalogs/Operaciones/especialidades.xml),
+        # con semilla de Google Sheets en especialidades_data.xml.
+        # Respuesta: {ESPECIALIDADES_CAT_OBJ_ID: {self.f['especialidad']: 'Mantenimiento'}}
+        self.ESPECIALIDADES_CAT        = self.lkm.catalog_id('especialidades')
+        self.ESPECIALIDADES_CAT_ID     = self.ESPECIALIDADES_CAT.get('id')
+        self.ESPECIALIDADES_CAT_OBJ_ID = self.ESPECIALIDADES_CAT.get('obj_id')
 
         # Campos de la forma Tareas (operaciones/items/forms/Operaciones/tareas.xml).
         # El folio (TA-00001) es el folio nativo del registro y el creador es el
@@ -27,6 +44,10 @@ class OperacionesModel(Base):
         # convierte <suffix /> en None y LinkaForm solo arma el folio con suffix ''.
         # Tras CADA instalación (también reinstalar) hay que abrir la forma en
         # LinkaForm, Options > Folio, y dar Save, que deja suffix ''.
+        # Al reinstalar en una cuenta que ya tiene folios, el instalador también deja
+        # next en 1 (el del XML): antes de guardar, poner Next = el último folio emitido
+        # (ese número es el último usado: el siguiente sale +1; con 11 salió TA-00012).
+        # Con 1 se repetirían los folios que ya existen.
         # Dentro del catálogo empleados: Nombre completo (62c5ff407febce07043024dd),
         # Id de Usuario, Username y Email; los de usuario ya los mapea Base
         # (new_user_id, new_user_email) y Nombre completo es worker_name.
@@ -49,4 +70,22 @@ class OperacionesModel(Base):
             'tarea_comentario_tipo':   '6b18d9af73bd644def9a000c',
             'tarea_origen_tipo':       '6b18d9af81af5529ee2c000d',
             'tarea_origen_id':         '6b18d9af53f3cd5715b2000e',
+            # Spec operaciones-002: tipo, causa, tiempos, espera, descarte y fotos de cierre
+            'tarea_tipo':              '6b1b95c5a34ac746015a2b12',
+            'tarea_causa_raiz':        '6b1b95c5a34ac746015a2b13',
+            'tarea_tomada_en':         '6b1b95c5a34ac746015a2b14',
+            'tarea_pausada_desde':     '6b1b95c5a34ac746015a2b15',
+            'tarea_tiempo_pausado':    '6b1b95c5a34ac746015a2b16',
+            'tarea_motivo_espera':     '6b1b95c5a34ac746015a2b17',
+            'tarea_proxima_revision':  '6b1b95c5a34ac746015a2b18',
+            'tarea_motivo_descarte':   '6b1b95c5a34ac746015a2b19',
+            'tarea_justificacion_descarte': '6b1b95c5a34ac746015a2b1a',
+            'tarea_fotos_cierre':      '6b1b95c5a34ac746015a2b1b',
+            'tarea_comentario_evento': '6b1b95c5a34ac746015a2b1c',
+            'tarea_comentario_detalle': '6b1b95c5a34ac746015a2b1d',
+            # Catálogo Especialidades
+            'especialidad':            '6b1b8c369fde6f79787f40c6',
+            'especialidad_estatus':    '6b1b8c369fde6f79787f40c7',
+            # Configuración de Tareas: grupo Roles supervisores (el rol es self.f['rol'])
+            'config_roles_supervisores': '6b1b8c369fde6f79787f40c8',
         })
