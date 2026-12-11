@@ -13,7 +13,8 @@ class OperacionesModel(Base):
         self.TAREAS_FORM = self.lkm.form_id('tareas', 'id')
         # Configuración de Tareas: un registro por cuenta con los roles supervisores
         # (grupo con el catálogo Rol de base: ROL_CAT_OBJ_ID y self.f['rol'] ya
-        # vienen de Base). Si hay más de un registro, se usa el más reciente.
+        # vienen de Base) y cuáles de ellos son administradores. Si hay más de un
+        # registro, se usa el más reciente.
         self.CONFIGURACION_TAREAS_FORM = self.lkm.form_id('configuracion_de_tareas', 'id')
 
         # Catálogos
@@ -86,6 +87,8 @@ class OperacionesModel(Base):
             # Catálogo Especialidades
             'especialidad':            '6b1b8c369fde6f79787f40c6',
             'especialidad_estatus':    '6b1b8c369fde6f79787f40c7',
-            # Configuración de Tareas: grupo Roles supervisores (el rol es self.f['rol'])
+            # Configuración de Tareas: grupo Roles supervisores (el rol es self.f['rol']) y, en cada
+            # renglón, Administrador (radio: 'si' | 'no'), que marca al rol como administrador.
             'config_roles_supervisores': '6b1b8c369fde6f79787f40c8',
+            'config_rol_administrador': '6b1b8c369fde6f79787f40c9',
         })
