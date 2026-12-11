@@ -15,7 +15,7 @@
         <redirect_url>default</redirect_url>
     </confirmation>
     <created_at>1722301048.0</created_at>
-    <description>version: 1790180731</description>
+    <description>version: 1796967642</description>
     <edit_public_records>False</edit_public_records>
     <edit_registers>True</edit_registers>
     <element_ids>[]</element_ids>
@@ -1377,6 +1377,12 @@
                             <selected>False</selected>
                             <value>casetas</value>
                         </item>
+                        <item>
+                            <label>Tareas</label>
+                            <points>None</points>
+                            <selected>False</selected>
+                            <value>tareas</value>
+                        </item>
                     </options>
                     <properties>
                         <body_payload>[]</body_payload>
@@ -1847,5 +1853,5 @@
         <seconds_to_expire>None</seconds_to_expire>
         <welcome_text>None</welcome_text>
     </timer_config>
-    <updated_at>1790180731.0</updated_at>
+    <updated_at>1796967642.0</updated_at>
 </lkf>

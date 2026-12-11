@@ -8,7 +8,7 @@
     </confirmation>
     <description />
     <_rev>2-81ab682e8a749fa43f9631a92b39d591</_rev>
-    <updated_at>2026-09-16T19:42:49.339447+00:00Z</updated_at>
+    <updated_at>2026-12-11T05:40:42.000000+00:00Z</updated_at>
     <sync>
         <element_request>{}</element_request>
         <input_parameters>[]</input_parameters>
@@ -704,6 +704,12 @@
                             <selected>False</selected>
                             <value>casetas</value>
                             <label>Casetas</label>
+                        </item>
+                        <item>
+                            <points>None</points>
+                            <selected>False</selected>
+                            <value>tareas</value>
+                            <label>Tareas</label>
                         </item>
                     </options>
                     <related_catalog>None</related_catalog>
