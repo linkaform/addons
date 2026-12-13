@@ -84,6 +84,17 @@ class OperacionesModel(Base):
             'tarea_fotos_cierre':      '6b1b95c5a34ac746015a2b1b',
             'tarea_comentario_evento': '6b1b95c5a34ac746015a2b1c',
             'tarea_comentario_detalle': '6b1b95c5a34ac746015a2b1d',
+            # Spec operaciones-013: campos propios de los tipos de solicitud (todos opcionales en la
+            # forma; el backend exige cada uno al tipo que lo lleva) y archivos de cierre
+            'tarea_estado_ocurrencia': '6b1b95c5a34ac746015a2b1e',
+            'tarea_siniestro':         '6b1b95c5a34ac746015a2b1f',
+            'tarea_afectado':          '6b1b95c5a34ac746015a2b20',
+            'tarea_estado_origen':     '6b1b95c5a34ac746015a2b21',
+            'tarea_estado_destino':    '6b1b95c5a34ac746015a2b22',
+            'tarea_viaje_inicio':      '6b1b95c5a34ac746015a2b23',
+            'tarea_viaje_termino':     '6b1b95c5a34ac746015a2b24',
+            'tarea_viaje_motivo':      '6b1b95c5a34ac746015a2b25',
+            'tarea_archivos_cierre':   '6b1b95c5a34ac746015a2b26',
             # Catálogo Especialidades
             'especialidad':            '6b1b8c369fde6f79787f40c6',
             'especialidad_estatus':    '6b1b8c369fde6f79787f40c7',
@@ -91,4 +102,11 @@ class OperacionesModel(Base):
             # renglón, Administrador (radio: 'si' | 'no'), que marca al rol como administrador.
             'config_roles_supervisores': '6b1b8c369fde6f79787f40c8',
             'config_rol_administrador': '6b1b8c369fde6f79787f40c9',
+            # Configuración de Tareas, spec operaciones-013: grupo "Tipos habilitados". Cada renglón
+            # trae el tipo de solicitud (select), su responsable por defecto (bloque del catálogo
+            # empleados: su field_id es EMPLEADOS_CAT_OBJ_ID y sus subcampos son los del catálogo) y
+            # su prioridad por defecto (radio).
+            'config_tipos_habilitados': '6b1b8c369fde6f79787f40ca',
+            'config_tipo_solicitud':    '6b1b8c369fde6f79787f40cb',
+            'config_tipo_prioridad':    '6b1b8c369fde6f79787f40cc',
         })
