@@ -406,6 +406,187 @@ class Accesos(OcrMixin, AccesosModel):
             autorizado_por = {self.pase_entrada_fields['autorizado_por']:first_name}
         return autorizado_por
 
+    #---Autorizacion de pases de auto registro --------------------------------
+    #   El pase de auto registro nace en por_autorizar: a la persona visitada le
+    #   llega un pendiente a su inbox (CouchDB clave_{user_id}, igual que los
+    #   rondines) y solo ella lo autoriza o rechaza, desde web o desde la app.
+    #   Las dos llaman a autorizar_pase / rechazar_pase: escribir solo en el
+    #   inbox no cambia el pase.
+    AUTORIZACION_INBOX_TYPE = 'autorizacion_acceso'
+
+    def visitados_user_ids(self, answers):
+        """ Ids de usuario (como texto) de las personas visitadas del pase. El pase
+        guarda el id en id_usuario (visita_a_set_format) y algunos lo traen en
+        user_id_empleado: se aceptan los dos. """
+        ids = []
+        for visita in answers.get(self.mf['grupo_visitados'], []) or []:
+            if not isinstance(visita, dict):
+                continue
+            empleado = visita.get(self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID, {}) or {}
+            for key in (self.mf['id_usuario'], self.mf['user_id_empleado']):
+                uid = self.unlist(empleado.get(key))
+                if uid not in (None, '') and str(uid) not in ids:
+                    ids.append(str(uid))
+        return ids
+
+    def enviar_autorizacion_inbox(self, pase_id, answers, folio='', fecha_visita='', ubicacion=''):
+        """
+        Deja en el inbox de cada persona visitada el pendiente para autorizar o
+        rechazar el pase. Formato que espera la app (type autorizacion_acceso).
+
+        Nunca truena: el pase ya se creo y un fallo del inbox no lo debe tumbar.
+
+        return:
+            list: ids de usuario a los que si se envio.
+        """
+        enviados = []
+        visitados = answers.get(self.mf['grupo_visitados'], []) or []
+        empleado = (visitados[0] if visitados and isinstance(visitados[0], dict) else {}).get(
+            self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID, {}) or {}
+        persona_visitada = empleado.get(self.mf['nombre_empleado'], '')
+        ahora = self.today_str(date_format='datetime')
+        for user_id in self.visitados_user_ids(answers):
+            try:
+                db = self.get_couch_user_db(f'clave_{user_id}')
+                if db.get(str(pase_id)):
+                    enviados.append(user_id)
+                    continue
+                db.save({
+                    '_id': str(pase_id),
+                    'type': self.AUTORIZACION_INBOX_TYPE,
+                    'inbox': True,
+                    'status': 'synced',
+                    'status_user': 'new',
+                    'folio': folio,
+                    'created_at': int(time_module.time()),
+                    'updated_at': ahora,
+                    'created_by_id': user_id,
+                    'created_by_name': persona_visitada,
+                    'record': {
+                        'pase_id': str(pase_id),
+                        'folio': folio,
+                        'origen': 'auto_registro',
+                        'ubicacion': ubicacion or '',
+                        'visitante_nombre': answers.get(self.pase_entrada_fields['walkin_nombre']) or '',
+                        'visitante_empresa': answers.get(self.pase_entrada_fields['walkin_empresa']) or '',
+                        'visitante_telefono': answers.get(self.pase_entrada_fields['walkin_telefono']) or '',
+                        'visitante_foto': answers.get(self.pase_entrada_fields['walkin_fotografia']) or [],
+                        'motivo_visita': answers.get(self.pase_entrada_fields['tema_cita']) or '',
+                        'fecha_visita': fecha_visita or '',
+                        'persona_visitada': persona_visitada,
+                        'autorizacion_status': 'pendiente',
+                        'motivo_rechazo': '',
+                        'resuelto_por': '',
+                        'fecha_resolucion': '',
+                    },
+                })
+                enviados.append(user_id)
+            except Exception as e:
+                print(f'Warning: no se pudo enviar la autorizacion del pase {pase_id} al inbox de {user_id}: {e}')
+        return enviados
+
+    def _cerrar_autorizacion_inbox(self, pase_id, user_ids, autorizado, resuelto_por, motivo=''):
+        """ Saca el pendiente del inbox de cada visitado y deja como se resolvio. """
+        for user_id in user_ids:
+            try:
+                db = self.get_couch_user_db(f'clave_{user_id}')
+                doc = db.get(str(pase_id))
+                if not doc:
+                    continue
+                doc['inbox'] = False
+                doc['status_user'] = 'completed'
+                doc['updated_at'] = self.today_str(date_format='datetime')
+                doc.setdefault('record', {}).update({
+                    'autorizacion_status': 'autorizado' if autorizado else 'rechazado',
+                    'motivo_rechazo': '' if autorizado else motivo,
+                    'resuelto_por': resuelto_por,
+                    'fecha_resolucion': self.today_str(date_format='datetime'),
+                })
+                db.save(doc)
+            except Exception as e:
+                print(f'Warning: no se pudo cerrar la autorizacion del pase {pase_id} en el inbox de {user_id}: {e}')
+
+    def resolver_autorizacion_pase(self, pase_id, autorizado, motivo=''):
+        """
+        Autoriza o rechaza un pase en por_autorizar. Solo la persona visitada.
+
+        - Autorizar: se guarda quien autoriza y se recalcula el estatus
+          (access_pass_set_status), que con eso queda activo si el pase esta
+          completo.
+        - Rechazar: el pase pasa a cancelado y el motivo queda como comentario.
+
+        args:
+            pase_id (str): _id del pase de entrada.
+            autorizado (bool): True autoriza, False rechaza.
+            motivo (str): motivo del rechazo (obligatorio al rechazar).
+        """
+        if not pase_id:
+            self.LKFException({'title': 'Advertencia', 'msg': 'No se recibio el pase.', 'status_code': 400})
+        motivo = (motivo or '').strip()
+        if not autorizado and not motivo:
+            self.LKFException({'title': 'Advertencia', 'msg': 'Escribe el motivo del rechazo.', 'status_code': 400})
+
+        record = self.get_record_by_id(pase_id) if ObjectId.is_valid(str(pase_id)) else {}
+        if not record or record.get('form_id') != self.PASE_ENTRADA:
+            self.LKFException({'title': 'Advertencia', 'msg': 'No se encontro el pase.', 'status_code': 404})
+        answers = record.get('answers', {})
+        status_field = self.pase_entrada_fields['status_pase']
+        if answers.get(status_field) != 'por_autorizar':
+            self.LKFException({
+                'title': 'Advertencia',
+                'msg': 'Este pase ya no esta por autorizar.',
+                'status_code': 400,
+            })
+
+        user_id = self.user.get('user_id', self.user.get('id'))
+        visitados = self.visitados_user_ids(answers)
+        if str(user_id) not in visitados:
+            self.LKFException({
+                'title': 'Advertencia',
+                'msg': 'Solo la persona visitada puede autorizar o rechazar este pase.',
+                'status_code': 403,
+            })
+
+        user_data = self.lkf_api.get_user_by_id(user_id) or {}
+        resuelto_por = user_data.get('name') or self.user.get('first_name') or self.user.get('email', '')
+
+        cambios = {}
+        if autorizado:
+            autorizado_por = {self.pase_entrada_fields['autorizado_por']: resuelto_por}
+            cambios[self.pase_entrada_fields['catalago_autorizado_por']] = autorizado_por
+            answers[self.pase_entrada_fields['catalago_autorizado_por']] = autorizado_por
+            cambios[status_field] = self.access_pass_set_status(answers)
+        else:
+            cambios[status_field] = 'cancelado'
+            cambios[self.pase_entrada_fields['grupo_instrucciones_pase']] = {
+                '-1': {
+                    self.pase_entrada_fields['comentario_pase']: f'Rechazado por {resuelto_por}: {motivo}',
+                    self.pase_entrada_fields['tipo_comentario']: 'pase',
+                }
+            }
+
+        res = self.lkf_api.patch_multi_record(answers=cambios, form_id=self.PASE_ENTRADA, record_id=[str(pase_id)])
+        if res.get('status_code') not in (200, 201, 202):
+            self.LKFException({
+                'title': 'Error',
+                'msg': 'No se pudo actualizar el pase, intenta de nuevo.',
+                'status_code': res.get('status_code', 400),
+            })
+        self._cerrar_autorizacion_inbox(pase_id, visitados, autorizado, resuelto_por, motivo)
+        return {
+            'status_code': 200,
+            'pase_id': str(pase_id),
+            'folio': record.get('folio', ''),
+            'status_pase': cambios[status_field],
+            'resuelto_por': resuelto_por,
+        }
+
+    def autorizar_pase(self, pase_id):
+        return self.resolver_autorizacion_pase(pase_id, True)
+
+    def rechazar_pase(self, pase_id, motivo=''):
+        return self.resolver_autorizacion_pase(pase_id, False, motivo)
+
     def _forma_pase_tiene_campo(self, field_id):
         """ True si la forma Pase de Entrada de la cuenta tiene el campo. Si no se
         puede consultar, False: el dato opcional simplemente no se guarda. """
@@ -3395,6 +3576,9 @@ class Accesos(OcrMixin, AccesosModel):
         })
         answers = {}
         ics_invitation = False
+        #---Fecha que eligio el visitante (abajo se rellena con hoy si no viene):
+        #   el pendiente de autorizacion solo la muestra si la trae.
+        fecha_visita_elegida = access_pass.get('fecha_desde_visita') or ''
 
         campos_requeridos = ['ubicaciones', 'perfil_pase', 'visita_a']
         faltantes = [campo for campo in campos_requeridos if not access_pass.get(campo)]
@@ -3713,7 +3897,33 @@ class Accesos(OcrMixin, AccesosModel):
             if acompanantes_grupo and len(acompanantes_grupo) > 0 and parent_id:
                 self.create_multiple_pass_threads(answers, acompanantes_grupo, parent_id,
                     requerimientos=requerimientos)
+            if created_from == 'auto_registro':
+                res.setdefault('json', {})['autorizacion'] = self._notificar_autorizacion_auto_registro(
+                    parent_id or record_id, answers, fecha_visita_elegida, location)
         return res
+
+    def _notificar_autorizacion_auto_registro(self, pase_id, answers, fecha_visita='', ubicacion=''):
+        """ Pase de auto registro en por_autorizar: pendiente al inbox de la persona
+        visitada. Si no se encontro su usuario regresa el aviso para el visitante. """
+        aviso_no_encontrada = ('No encontramos a la persona que visitas, por eso no le pudimos '
+                               'avisar. Tu registro quedo guardado; avisa en caseta a quien vienes a ver.')
+        if not self.visitados_user_ids(answers):
+            return {'notificado': False, 'aviso': aviso_no_encontrada}
+        if answers.get(self.pase_entrada_fields['status_pase']) != 'por_autorizar':
+            return {'notificado': False, 'aviso': ''}
+        if isinstance(fecha_visita, datetime):
+            fecha_visita = fecha_visita.strftime('%Y-%m-%d %H:%M:%S')
+        folio = ''
+        try:
+            folio = (self.get_record_by_id(pase_id) or {}).get('folio', '')
+        except Exception as e:
+            print(f'Warning: no se pudo leer el folio del pase {pase_id}: {e}')
+        enviados = self.enviar_autorizacion_inbox(pase_id, answers, folio=folio,
+            fecha_visita=fecha_visita, ubicacion=ubicacion)
+        if not enviados:
+            return {'notificado': False,
+                    'aviso': 'No pudimos avisar a la persona que visitas; avisa en caseta a quien vienes a ver.'}
+        return {'notificado': True, 'aviso': ''}
 
 
     def _archivos_pase(self, archivos):
@@ -7778,6 +7988,10 @@ class Accesos(OcrMixin, AccesosModel):
                         f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['departamento_empleado']}",
                     'visita_a_user_id':
                         f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['user_id_empleado']}",
+                    #---El auto registro guarda el usuario del visitado en id_usuario
+                    #   (visita_a_set_format): respaldo cuando user_id_empleado viene vacio.
+                    'visita_a_id_usuario':
+                        f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['id_usuario']}",
                     'visita_a_email':
                         f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.f['email']}",
                     'motivo_visita':f"$answers.{self.CONFIG_PERFILES_OBJ_ID}.{self.mf['motivo']}",
@@ -7843,13 +8057,15 @@ class Accesos(OcrMixin, AccesosModel):
             d = x.get('visita_a_departamento',[])
             p = x.get('visita_a_puesto',[])
             e =  x.get('visita_a_user_id',[])
+            i =  x.pop('visita_a_id_usuario', [])
             u =  x.get('visita_a_email',[])
 
             for idx, nombre in enumerate(v):
                 emp = {'nombre':nombre}
                 emp['departamento'] = d[idx] if idx < len(d) and d[idx] else [""]
                 emp['puesto'] = p[idx] if idx < len(p) and p[idx] else [""]
-                emp['user_id'] = e[idx] if idx < len(e) and e[idx] else [""]
+                emp['user_id'] = e[idx] if idx < len(e) and self.unlist(e[idx]) else (
+                    i[idx] if idx < len(i) and i[idx] else [""])
                 emp['email'] = u[idx] if idx < len(u) and u[idx] else [""]
                 visita_a.append(emp)
             x['visita_a'] = visita_a
