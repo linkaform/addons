@@ -3547,6 +3547,39 @@ class Accesos(OcrMixin, AccesosModel):
             }
         return format_res
 
+    #---Folio del pase de entrada: PE/AAMMDD-consecutivo ----------------------
+    #   AAMMDD es el dia de creacion (zona horaria de quien crea) y el
+    #   consecutivo es global por cuenta, sin ceros, empezando en 1: sigue al
+    #   mayor PE/AAMMDD-N que ya exista, borrados incluidos para no repetir.
+    #   LinkaForm respeta el folio que se manda al crear y no deja cambiarlo
+    #   despues. Riesgo aceptado: dos pases creados en el mismo instante en la
+    #   misma cuenta pueden sacar el mismo numero. Los acompanantes no, porque
+    #   reservan su bloque junto con el titular.
+    FOLIO_PASE_PATRON = re.compile(r'^PE/\d{6}-(\d+)$')
+
+    def ultimo_consecutivo_pase(self):
+        """ Mayor consecutivo de los folios PE/AAMMDD-N de la forma de pases.
+        Los numeros solo crecen, asi que basta con revisar los mas recientes. """
+        query = [
+            {'$match': {'form_id': self.PASE_ENTRADA, 'folio': {'$regex': r'^PE/\d{6}-\d+$'}}},
+            {'$sort': {'_id': -1}},
+            {'$limit': 100},
+            {'$project': {'_id': 0, 'folio': 1}},
+        ]
+        mayor = 0
+        for rec in self.cr.aggregate(query):
+            coincide = self.FOLIO_PASE_PATRON.match(str(rec.get('folio', '')))
+            if coincide:
+                mayor = max(mayor, int(coincide.group(1)))
+        return mayor
+
+    def folios_pase(self, cantidad=1, timezone=None):
+        """ Siguientes `cantidad` folios PE/AAMMDD-N, consecutivos entre si. """
+        hoy = self.today_str(timezone or self.timezone or 'America/Monterrey', date_format='date')
+        aammdd = f"{hoy[2:4]}{hoy[5:7]}{hoy[8:10]}"
+        inicio = self.ultimo_consecutivo_pase() + 1
+        return [f"PE/{aammdd}-{inicio + i}" for i in range(max(int(cantidad or 0), 0))]
+
     def create_access_pass(self, access_pass):
         """
         Crea pase de accesoo
@@ -3887,6 +3920,11 @@ class Accesos(OcrMixin, AccesosModel):
                 'status_code': 400,
             })
 
+        #---Folio PE/AAMMDD-N: el titular toma el primero y sus acompanantes los
+        #   siguientes, reservados aqui para que no choquen entre si.
+        folios = self.folios_pase(1 + len(acompanantes_grupo or []), timezone)
+        metadata['folio'] = folios[0]
+
         metadata.update({'answers':answers})
         res = self.lkf_api.post_forms_answers(metadata)
         print('res=',res)
@@ -3896,7 +3934,7 @@ class Accesos(OcrMixin, AccesosModel):
                 res.setdefault('json', {})['link'] = link_pass
             if acompanantes_grupo and len(acompanantes_grupo) > 0 and parent_id:
                 self.create_multiple_pass_threads(answers, acompanantes_grupo, parent_id,
-                    requerimientos=requerimientos)
+                    requerimientos=requerimientos, folios=folios[1:])
             if created_from == 'auto_registro':
                 res.setdefault('json', {})['autorizacion'] = self._notificar_autorizacion_auto_registro(
                     parent_id or record_id, answers, fecha_visita_elegida, location)
@@ -3942,14 +3980,19 @@ class Accesos(OcrMixin, AccesosModel):
             res.append({'file_name': file_name, 'file_url': file_url})
         return res or None
 
-    def create_multiple_pass_threads(self, answers, acompanantes_grupo, parent_id, requerimientos=None):
+    def create_multiple_pass_threads(self, answers, acompanantes_grupo, parent_id, requerimientos=None, folios=None):
         """
         Creates individual passes for each member of acompanantes_grupo in parallel threads.
         Pops acompanantes_grupo from child answers to avoid recursion.
         Links each child to the parent via url_padre, then updates the parent with all url_hijo.
+        folios: folio PE/AAMMDD-N de cada acompanante, en el orden del grupo. Si no
+        vienen (ej. acompanantes agregados al editar) se reservan aqui, antes de
+        lanzar los threads, para que no choquen entre si.
         """
+        if not folios or len(folios) < len(acompanantes_grupo):
+            folios = self.folios_pase(len(acompanantes_grupo))
         parent_url = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{parent_id}"
-        def create_single_pass(acompanante, parent_id):
+        def create_single_pass(acompanante, parent_id, folio):
             record_id = self.object_id()
             pass_answers = deepcopy(answers)
             pass_answers.pop(self.pase_entrada_fields['acompanantes_grupo'], None)
@@ -3986,6 +4029,7 @@ class Accesos(OcrMixin, AccesosModel):
             metadata = self.lkf_api.get_metadata(form_id=self.PASE_ENTRADA)
             metadata.update({
                 "id": record_id,
+                "folio": folio,
                 "properties": {
                     "device_properties": {
                         "System": "Script",
@@ -4005,7 +4049,7 @@ class Accesos(OcrMixin, AccesosModel):
         url_by_index = {}
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = {
-                executor.submit(create_single_pass, acompanante, parent_id): idx
+                executor.submit(create_single_pass, acompanante, parent_id, folios[idx]): idx
                 for idx, acompanante in enumerate(acompanantes_grupo)
             }
             for future in as_completed(futures):
