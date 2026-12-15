@@ -51,6 +51,7 @@ from linkaform_api import base, generar_qr
 
 from .model import AccesosModel
 from lkf_addons.tools.OcrMixin import OcrMixin
+from .push_notificaciones import PushMixin
 
 ### Objeto o Clase de Módulo ###
 '''
@@ -67,7 +68,7 @@ KIOSKO_PROP = 'kiosko_facial'
 _KIOSK_USERS_CACHE = {}  # account_id -> (user_ids, expira)
 
 
-class Accesos(OcrMixin, AccesosModel):
+class Accesos(PushMixin, OcrMixin, AccesosModel):
 
     def __init__(self, settings, folio_solicitud=None, sys_argv=None, use_api=False, **kwargs):
         #--Variables
@@ -3961,7 +3962,28 @@ class Accesos(OcrMixin, AccesosModel):
         if not enviados:
             return {'notificado': False,
                     'aviso': 'No pudimos avisar a la persona que visitas; avisa en caseta a quien vienes a ver.'}
+        self._push_autorizacion_auto_registro(pase_id, answers, enviados, folio, fecha_visita, ubicacion)
         return {'notificado': True, 'aviso': ''}
+
+    def _push_autorizacion_auto_registro(self, pase_id, answers, user_ids, folio='', fecha_visita='', ubicacion=''):
+        """ Push a quien ya tiene el pendiente en su inbox. Si falla, el pendiente
+        ya quedo: solo se registra en el log. """
+        try:
+            hora = fecha_visita[11:16] if isinstance(fecha_visita, str) else ''
+            partes = [
+                answers.get(self.pase_entrada_fields['walkin_nombre']) or '',
+                answers.get(self.pase_entrada_fields['tema_cita']) or '',
+                ubicacion or '',
+                hora,
+            ]
+            resultado = self.enviar_push(
+                user_ids, 'Visita por autorizar', ' · '.join(p for p in partes if p),
+                {'type': self.AUTORIZACION_INBOX_TYPE, 'doc_id': str(pase_id), 'folio': folio or ''},
+            )
+        except Exception as e:
+            resultado = {'errores': [str(e)]}
+        print(f'Push del pase {pase_id} por autorizar: {resultado}')
+        return resultado
 
 
     def _archivos_pase(self, archivos):
