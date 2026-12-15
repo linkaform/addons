@@ -471,6 +471,8 @@ class Accesos(OcrMixin, AccesosModel):
                         'visitante_empresa': answers.get(self.pase_entrada_fields['walkin_empresa']) or '',
                         'visitante_telefono': answers.get(self.pase_entrada_fields['walkin_telefono']) or '',
                         'visitante_foto': answers.get(self.pase_entrada_fields['walkin_fotografia']) or [],
+                        #---Enlace del pase (pase-update), el mismo que recibe el visitante.
+                        'pase_url': answers.get(self.pase_entrada_fields['link']) or '',
                         'motivo_visita': answers.get(self.pase_entrada_fields['tema_cita']) or '',
                         'fecha_visita': fecha_visita or '',
                         'persona_visitada': persona_visitada,
