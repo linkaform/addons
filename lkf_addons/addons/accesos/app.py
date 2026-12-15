@@ -459,7 +459,9 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
                     'status': 'synced',
                     'status_user': 'new',
                     'folio': folio,
-                    'created_at': int(time_module.time()),
+                    #! milisegundos: la bandeja de la app lo lee con moment(created_at);
+                    #  en segundos la card sale con fecha de enero de 1970
+                    'created_at': int(time_module.time() * 1000),
                     'updated_at': ahora,
                     'created_by_id': user_id,
                     'created_by_name': persona_visitada,
