@@ -335,7 +335,11 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
                 },
             f"{self.PASE_ENTRADA_OBJ_ID}":pase,
             f"{self.mf['codigo_qr']}": str(access_pass['_id']),
-            f"{self.mf['fecha_entrada']}":self.today_str(employee.get('timezone', 'America/Monterrey'), date_format='datetime'),
+            # La ficha de Empleados no trae zona horaria ('timezone' no viene en
+            #   employee_fields), asi que antes siempre quedaba America/Monterrey
+            #   aunque el usuario estuviera en otra zona (unitedbrands, Santo
+            #   Domingo: entradas 2 h atras). Misma zona que la salida.
+            f"{self.mf['fecha_entrada']}":self.today_str(self._zona_empleado(), date_format='datetime'),
         }
         list_vehiculos = self._answers_vehiculos(data.get('vehiculo', []))
         if list_vehiculos:
