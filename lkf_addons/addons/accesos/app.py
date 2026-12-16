@@ -6730,9 +6730,10 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
             'records_on_page': len(records),
         }
 
-    def count_facet_candidates(self, base_match, fields_def, facets, candidates):
+    def count_facet_candidates(self, base_match, fields_def, facets, candidates, stages=()):
         """Cuántos registros daría agregar cada candidato {key, value, exact} a
-        los facets actuales. Un solo aggregate con un $count por candidato."""
+        los facets actuales. Un solo aggregate con un $count por candidato.
+        stages: etapas previas al conteo (ej. $unwind para contar por vehículo)."""
         if not candidates:
             return []
         branches = {}
@@ -6740,7 +6741,7 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
             extra = {'key': cand.get('key'), 'values': [cand.get('value')], 'exact': cand.get('exact')}
             conditions = self.build_facets_match(fields_def, list(facets or []) + [extra])
             branches[f"c{i}"] = [{'$match': {'$and': conditions} if conditions else {}}, {'$count': 'n'}]
-        result = list(self.cr.aggregate([{'$match': base_match}, {'$facet': branches}]))
+        result = list(self.cr.aggregate([{'$match': base_match}, *stages, {'$facet': branches}]))
         row = result[0] if result else {}
         return [(row.get(f"c{i}") or [{}])[0].get('n', 0) for i in range(len(candidates))]
 
@@ -7025,11 +7026,25 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
         print("rondines", simplejson.dumps( records,indent=4))
         return  records
 
-    def bitacora_search_fields(self):
+    def bitacora_desglose(self, desglose=''):
+        """Grupo y etapas que abren la bitácora en una fila por vehículo/equipo.
+        Lo comparten la lista y los conteos del buscador para que cuadren."""
+        grupo = {'vehiculos': self.mf['grupo_vehiculos'], 'equipos': self.mf['grupo_equipos']}.get(desglose)
+        if not grupo:
+            return None, []
+        stages = [{'$unwind': {'path': f"$answers.{grupo}", 'includeArrayIndex': 'item_index'}}]
+        if desglose == 'vehiculos':
+            # Vehículos sin tipo son renglones vacíos del grupo; el front ya los omitía.
+            stages.append({'$match': {
+                f"answers.{grupo}.{self.TIPO_DE_VEHICULO_OBJ_ID}.{self.mf['tipo_vehiculo']}": {"$nin": ["", None]}
+            }})
+        return grupo, stages
+
+    def bitacora_search_fields(self, desglose=''):
         pase = f"answers.{self.PASE_ENTRADA_OBJ_ID}"
         status = f"answers.{self.mf['tipo_registro']}"
         # Llaves = las del panel de filtros (filters.py, option in_and_out).
-        return {
+        fields = {
             'folio': {'label': 'Folio', 'paths': ['folio']},
             'nombre_visitante': {'label': 'Visitante', 'paths': [f"{pase}.{self.mf['nombre_visita']}"]},
             'contratista': {'label': 'Empresa', 'paths': [f"{pase}.{self.mf['empresa']}"]},
@@ -7043,14 +7058,25 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
                 f"answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['nombre_empleado']}"]},
             'caseta': {'label': 'Caseta', 'paths': [f"answers.{self.AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID}.{self.mf['nombre_area']}"]},
         }
+        if desglose == 'vehiculos':
+            grupo = f"answers.{self.mf['grupo_vehiculos']}"
+            catalogo = f"{grupo}.{self.TIPO_DE_VEHICULO_OBJ_ID}"
+            fields.update({
+                'placas': {'label': 'Placas', 'paths': [f"{grupo}.{self.mf['placas_vehiculo']}"]},
+                'marca_vehiculo': {'label': 'Marca', 'paths': [f"{catalogo}.{self.mf['marca_vehiculo']}"]},
+                'tipo_vehiculo': {'label': 'Tipo de vehículo', 'paths': [f"{catalogo}.{self.mf['tipo_vehiculo']}"]},
+            })
+        return fields
 
-    def get_search_fields_bitacora(self):
-        return self.search_fields_config(self.bitacora_search_fields())
+    def get_search_fields_bitacora(self, desglose=''):
+        return self.search_fields_config(self.bitacora_search_fields(desglose))
 
-    def get_search_counts_bitacora(self, location=None, area=None, dateFrom='', dateTo='', filterDate="", facets=[], candidates=[]):
+    def get_search_counts_bitacora(self, location=None, area=None, dateFrom='', dateTo='', filterDate="", facets=[], candidates=[], desglose=''):
+        # desglose: igual que en get_list_bitacora, cuenta por vehículo/equipo y no por visita.
         # Los filtros del panel llegan como facets exactos (no como dynamic_filters).
         base_match = self.bitacora_base_match(location, area, dateFrom=dateFrom, dateTo=dateTo, filterDate=filterDate)
-        return self.count_facet_candidates(base_match, self.bitacora_search_fields(), facets, candidates)
+        stages = self.bitacora_desglose(desglose)[1]
+        return self.count_facet_candidates(base_match, self.bitacora_search_fields(desglose), facets, candidates, stages)
 
     def bitacora_base_match(self, location=None, area=None, prioridades=[], dateFrom='', dateTo='', filterDate="", dynamic_filters={}):
         match_query = {
@@ -7098,20 +7124,17 @@ class Accesos(PushMixin, OcrMixin, AccesosModel):
                 'status_code': 400,
             })
         match_query = self.bitacora_base_match(location, area, prioridades, dateFrom, dateTo, filterDate, dynamic_filters)
-        facet_conditions = self.build_facets_match(self.bitacora_search_fields(), facets)
+        facet_conditions = self.build_facets_match(self.bitacora_search_fields(desglose), facets)
         if facet_conditions:
             match_query["$and"] = facet_conditions
 
-        desglose_stages = []
-        grupo = {'vehiculos': self.mf['grupo_vehiculos'], 'equipos': self.mf['grupo_equipos']}.get(desglose)
+        grupo, desglose_stages = self.bitacora_desglose(desglose)
         if grupo:
             match_query[f"answers.{grupo}.0"] = {"$exists": True}
-            desglose_stages.append({'$unwind': {'path': f"$answers.{grupo}", 'includeArrayIndex': 'item_index'}})
-            if desglose == 'vehiculos':
-                # Vehículos sin tipo son renglones vacíos del grupo; el front ya los omitía.
-                desglose_stages.append({'$match': {
-                    f"answers.{grupo}.{self.TIPO_DE_VEHICULO_OBJ_ID}.{self.mf['tipo_vehiculo']}": {"$nin": ["", None]}
-                }})
+            if facet_conditions:
+                # Otra vez tras el $unwind: de una visita con varios vehículos solo
+                # deben quedar los que cumplen (ej. la placa buscada).
+                desglose_stages.append({'$match': {'$and': facet_conditions}})
 
         proyect_fields ={
             '_id': 1,
