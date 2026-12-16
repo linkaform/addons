@@ -15,7 +15,7 @@
         <redirect_url>default</redirect_url>
     </confirmation>
     <created_at>1722301170.0</created_at>
-    <description>version: 1797377076</description>
+    <description>version: 1797380904</description>
     <edit_public_records>False</edit_public_records>
     <edit_registers>True</edit_registers>
     <element_ids>[]</element_ids>
@@ -1828,6 +1828,8 @@
                         <item>6ad13ed648eb4362cfc672a4</item>
                         <item>6ad13ed648eb4362cfc672a5</item>
                         <item>6ad13ed648eb4362cfc672a6</item>
+                        <item>6b21c8b3340d2aa472aceb28</item>
+                        <item>6b21cb7e758905b07a79076c</item>
                     </groups_fields>
                     <help_text>None</help_text>
                     <label>Tareas</label>
