@@ -51,6 +51,7 @@ from linkaform_api import base, generar_qr
 
 from .model import AccesosModel
 from lkf_addons.tools.OcrMixin import OcrMixin
+from .push_notificaciones import PushMixin
 
 ### Objeto o Clase de Módulo ###
 '''
@@ -67,7 +68,7 @@ KIOSKO_PROP = 'kiosko_facial'
 _KIOSK_USERS_CACHE = {}  # account_id -> (user_ids, expira)
 
 
-class Accesos(OcrMixin, AccesosModel):
+class Accesos(PushMixin, OcrMixin, AccesosModel):
 
     def __init__(self, settings, folio_solicitud=None, sys_argv=None, use_api=False, **kwargs):
         #--Variables
@@ -334,7 +335,11 @@ class Accesos(OcrMixin, AccesosModel):
                 },
             f"{self.PASE_ENTRADA_OBJ_ID}":pase,
             f"{self.mf['codigo_qr']}": str(access_pass['_id']),
-            f"{self.mf['fecha_entrada']}":self.today_str(employee.get('timezone', 'America/Monterrey'), date_format='datetime'),
+            # La ficha de Empleados no trae zona horaria ('timezone' no viene en
+            #   employee_fields), asi que antes siempre quedaba America/Monterrey
+            #   aunque el usuario estuviera en otra zona (unitedbrands, Santo
+            #   Domingo: entradas 2 h atras). Misma zona que la salida.
+            f"{self.mf['fecha_entrada']}":self.today_str(self._zona_empleado(), date_format='datetime'),
         }
         list_vehiculos = self._answers_vehiculos(data.get('vehiculo', []))
         if list_vehiculos:
@@ -405,6 +410,192 @@ class Accesos(OcrMixin, AccesosModel):
                 first_name = self.settings.config['USER']['name']
             autorizado_por = {self.pase_entrada_fields['autorizado_por']:first_name}
         return autorizado_por
+
+    #---Autorizacion de pases de auto registro --------------------------------
+    #   El pase de auto registro nace en por_autorizar: a la persona visitada le
+    #   llega un pendiente a su inbox (CouchDB clave_{user_id}, igual que los
+    #   rondines) y solo ella lo autoriza o rechaza, desde web o desde la app.
+    #   Las dos llaman a autorizar_pase / rechazar_pase: escribir solo en el
+    #   inbox no cambia el pase.
+    AUTORIZACION_INBOX_TYPE = 'autorizacion_acceso'
+
+    def visitados_user_ids(self, answers):
+        """ Ids de usuario (como texto) de las personas visitadas del pase. El pase
+        guarda el id en id_usuario (visita_a_set_format) y algunos lo traen en
+        user_id_empleado: se aceptan los dos. """
+        ids = []
+        for visita in answers.get(self.mf['grupo_visitados'], []) or []:
+            if not isinstance(visita, dict):
+                continue
+            empleado = visita.get(self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID, {}) or {}
+            for key in (self.mf['id_usuario'], self.mf['user_id_empleado']):
+                uid = self.unlist(empleado.get(key))
+                if uid not in (None, '') and str(uid) not in ids:
+                    ids.append(str(uid))
+        return ids
+
+    def enviar_autorizacion_inbox(self, pase_id, answers, folio='', fecha_visita='', ubicacion=''):
+        """
+        Deja en el inbox de cada persona visitada el pendiente para autorizar o
+        rechazar el pase. Formato que espera la app (type autorizacion_acceso).
+
+        Nunca truena: el pase ya se creo y un fallo del inbox no lo debe tumbar.
+
+        return:
+            list: ids de usuario a los que si se envio.
+        """
+        enviados = []
+        visitados = answers.get(self.mf['grupo_visitados'], []) or []
+        empleado = (visitados[0] if visitados and isinstance(visitados[0], dict) else {}).get(
+            self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID, {}) or {}
+        persona_visitada = empleado.get(self.mf['nombre_empleado'], '')
+        ahora = self.today_str(date_format='datetime')
+        for user_id in self.visitados_user_ids(answers):
+            try:
+                db = self.get_couch_user_db(f'clave_{user_id}')
+                if db.get(str(pase_id)):
+                    enviados.append(user_id)
+                    continue
+                db.save({
+                    '_id': str(pase_id),
+                    'type': self.AUTORIZACION_INBOX_TYPE,
+                    'inbox': True,
+                    'status': 'synced',
+                    'status_user': 'new',
+                    'folio': folio,
+                    #! milisegundos: la bandeja de la app lo lee con moment(created_at);
+                    #  en segundos la card sale con fecha de enero de 1970
+                    'created_at': int(time_module.time() * 1000),
+                    'updated_at': ahora,
+                    'created_by_id': user_id,
+                    'created_by_name': persona_visitada,
+                    'record': {
+                        'pase_id': str(pase_id),
+                        'folio': folio,
+                        'origen': 'auto_registro',
+                        'ubicacion': ubicacion or '',
+                        'visitante_nombre': answers.get(self.pase_entrada_fields['walkin_nombre']) or '',
+                        'visitante_empresa': answers.get(self.pase_entrada_fields['walkin_empresa']) or '',
+                        'visitante_telefono': answers.get(self.pase_entrada_fields['walkin_telefono']) or '',
+                        'visitante_foto': answers.get(self.pase_entrada_fields['walkin_fotografia']) or [],
+                        'visitante_identificacion': answers.get(self.pase_entrada_fields['walkin_identificacion']) or [],
+                        #---Enlace del pase (pase-update), el mismo que recibe el visitante.
+                        'pase_url': answers.get(self.pase_entrada_fields['link']) or '',
+                        'motivo_visita': answers.get(self.pase_entrada_fields['tema_cita']) or '',
+                        'fecha_visita': fecha_visita or '',
+                        'persona_visitada': persona_visitada,
+                        'autorizacion_status': 'pendiente',
+                        'motivo_rechazo': '',
+                        'resuelto_por': '',
+                        'fecha_resolucion': '',
+                    },
+                })
+                enviados.append(user_id)
+            except Exception as e:
+                print(f'Warning: no se pudo enviar la autorizacion del pase {pase_id} al inbox de {user_id}: {e}')
+        return enviados
+
+    def _cerrar_autorizacion_inbox(self, pase_id, user_ids, autorizado, resuelto_por, motivo=''):
+        """ Saca el pendiente del inbox de cada visitado y deja como se resolvio. """
+        for user_id in user_ids:
+            try:
+                db = self.get_couch_user_db(f'clave_{user_id}')
+                doc = db.get(str(pase_id))
+                if not doc:
+                    continue
+                doc['inbox'] = False
+                doc['status_user'] = 'completed'
+                doc['updated_at'] = self.today_str(date_format='datetime')
+                doc.setdefault('record', {}).update({
+                    'autorizacion_status': 'autorizado' if autorizado else 'rechazado',
+                    'motivo_rechazo': '' if autorizado else motivo,
+                    'resuelto_por': resuelto_por,
+                    'fecha_resolucion': self.today_str(date_format='datetime'),
+                })
+                db.save(doc)
+            except Exception as e:
+                print(f'Warning: no se pudo cerrar la autorizacion del pase {pase_id} en el inbox de {user_id}: {e}')
+
+    def resolver_autorizacion_pase(self, pase_id, autorizado, motivo=''):
+        """
+        Autoriza o rechaza un pase en por_autorizar. Solo la persona visitada.
+
+        - Autorizar: se guarda quien autoriza y se recalcula el estatus
+          (access_pass_set_status), que con eso queda activo si el pase esta
+          completo.
+        - Rechazar: el pase pasa a cancelado y el motivo queda como comentario.
+
+        args:
+            pase_id (str): _id del pase de entrada.
+            autorizado (bool): True autoriza, False rechaza.
+            motivo (str): motivo del rechazo (obligatorio al rechazar).
+        """
+        if not pase_id:
+            self.LKFException({'title': 'Advertencia', 'msg': 'No se recibio el pase.', 'status_code': 400})
+        motivo = (motivo or '').strip()
+        if not autorizado and not motivo:
+            self.LKFException({'title': 'Advertencia', 'msg': 'Escribe el motivo del rechazo.', 'status_code': 400})
+
+        record = self.get_record_by_id(pase_id) if ObjectId.is_valid(str(pase_id)) else {}
+        if not record or record.get('form_id') != self.PASE_ENTRADA:
+            self.LKFException({'title': 'Advertencia', 'msg': 'No se encontro el pase.', 'status_code': 404})
+        answers = record.get('answers', {})
+        status_field = self.pase_entrada_fields['status_pase']
+        if answers.get(status_field) != 'por_autorizar':
+            self.LKFException({
+                'title': 'Advertencia',
+                'msg': 'Este pase ya no esta por autorizar.',
+                'status_code': 400,
+            })
+
+        user_id = self.user.get('user_id', self.user.get('id'))
+        visitados = self.visitados_user_ids(answers)
+        if str(user_id) not in visitados:
+            self.LKFException({
+                'title': 'Advertencia',
+                'msg': 'Solo la persona visitada puede autorizar o rechazar este pase.',
+                'status_code': 403,
+            })
+
+        user_data = self.lkf_api.get_user_by_id(user_id) or {}
+        resuelto_por = user_data.get('name') or self.user.get('first_name') or self.user.get('email', '')
+
+        cambios = {}
+        if autorizado:
+            autorizado_por = {self.pase_entrada_fields['autorizado_por']: resuelto_por}
+            cambios[self.pase_entrada_fields['catalago_autorizado_por']] = autorizado_por
+            answers[self.pase_entrada_fields['catalago_autorizado_por']] = autorizado_por
+            cambios[status_field] = self.access_pass_set_status(answers)
+        else:
+            cambios[status_field] = 'cancelado'
+            cambios[self.pase_entrada_fields['grupo_instrucciones_pase']] = {
+                '-1': {
+                    self.pase_entrada_fields['comentario_pase']: f'Rechazado por {resuelto_por}: {motivo}',
+                    self.pase_entrada_fields['tipo_comentario']: 'pase',
+                }
+            }
+
+        res = self.lkf_api.patch_multi_record(answers=cambios, form_id=self.PASE_ENTRADA, record_id=[str(pase_id)])
+        if res.get('status_code') not in (200, 201, 202):
+            self.LKFException({
+                'title': 'Error',
+                'msg': 'No se pudo actualizar el pase, intenta de nuevo.',
+                'status_code': res.get('status_code', 400),
+            })
+        self._cerrar_autorizacion_inbox(pase_id, visitados, autorizado, resuelto_por, motivo)
+        return {
+            'status_code': 200,
+            'pase_id': str(pase_id),
+            'folio': record.get('folio', ''),
+            'status_pase': cambios[status_field],
+            'resuelto_por': resuelto_por,
+        }
+
+    def autorizar_pase(self, pase_id):
+        return self.resolver_autorizacion_pase(pase_id, True)
+
+    def rechazar_pase(self, pase_id, motivo=''):
+        return self.resolver_autorizacion_pase(pase_id, False, motivo)
 
     def _forma_pase_tiene_campo(self, field_id):
         """ True si la forma Pase de Entrada de la cuenta tiene el campo. Si no se
@@ -3366,6 +3557,39 @@ class Accesos(OcrMixin, AccesosModel):
             }
         return format_res
 
+    #---Folio del pase de entrada: PE/AAMMDD-consecutivo ----------------------
+    #   AAMMDD es el dia de creacion (zona horaria de quien crea) y el
+    #   consecutivo es global por cuenta, sin ceros, empezando en 1: sigue al
+    #   mayor PE/AAMMDD-N que ya exista, borrados incluidos para no repetir.
+    #   LinkaForm respeta el folio que se manda al crear y no deja cambiarlo
+    #   despues. Riesgo aceptado: dos pases creados en el mismo instante en la
+    #   misma cuenta pueden sacar el mismo numero. Los acompanantes no, porque
+    #   reservan su bloque junto con el titular.
+    FOLIO_PASE_PATRON = re.compile(r'^PE/\d{6}-(\d+)$')
+
+    def ultimo_consecutivo_pase(self):
+        """ Mayor consecutivo de los folios PE/AAMMDD-N de la forma de pases.
+        Los numeros solo crecen, asi que basta con revisar los mas recientes. """
+        query = [
+            {'$match': {'form_id': self.PASE_ENTRADA, 'folio': {'$regex': r'^PE/\d{6}-\d+$'}}},
+            {'$sort': {'_id': -1}},
+            {'$limit': 100},
+            {'$project': {'_id': 0, 'folio': 1}},
+        ]
+        mayor = 0
+        for rec in self.cr.aggregate(query):
+            coincide = self.FOLIO_PASE_PATRON.match(str(rec.get('folio', '')))
+            if coincide:
+                mayor = max(mayor, int(coincide.group(1)))
+        return mayor
+
+    def folios_pase(self, cantidad=1, timezone=None):
+        """ Siguientes `cantidad` folios PE/AAMMDD-N, consecutivos entre si. """
+        hoy = self.today_str(timezone or self.timezone or 'America/Monterrey', date_format='date')
+        aammdd = f"{hoy[2:4]}{hoy[5:7]}{hoy[8:10]}"
+        inicio = self.ultimo_consecutivo_pase() + 1
+        return [f"PE/{aammdd}-{inicio + i}" for i in range(max(int(cantidad or 0), 0))]
+
     def create_access_pass(self, access_pass):
         """
         Crea pase de accesoo
@@ -3395,6 +3619,9 @@ class Accesos(OcrMixin, AccesosModel):
         })
         answers = {}
         ics_invitation = False
+        #---Fecha que eligio el visitante (abajo se rellena con hoy si no viene):
+        #   el pendiente de autorizacion solo la muestra si la trae.
+        fecha_visita_elegida = access_pass.get('fecha_desde_visita') or ''
 
         campos_requeridos = ['ubicaciones', 'perfil_pase', 'visita_a']
         faltantes = [campo for campo in campos_requeridos if not access_pass.get(campo)]
@@ -3703,6 +3930,11 @@ class Accesos(OcrMixin, AccesosModel):
                 'status_code': 400,
             })
 
+        #---Folio PE/AAMMDD-N: el titular toma el primero y sus acompanantes los
+        #   siguientes, reservados aqui para que no choquen entre si.
+        folios = self.folios_pase(1 + len(acompanantes_grupo or []), timezone)
+        metadata['folio'] = folios[0]
+
         metadata.update({'answers':answers})
         res = self.lkf_api.post_forms_answers(metadata)
         print('res=',res)
@@ -3712,8 +3944,55 @@ class Accesos(OcrMixin, AccesosModel):
                 res.setdefault('json', {})['link'] = link_pass
             if acompanantes_grupo and len(acompanantes_grupo) > 0 and parent_id:
                 self.create_multiple_pass_threads(answers, acompanantes_grupo, parent_id,
-                    requerimientos=requerimientos)
+                    requerimientos=requerimientos, folios=folios[1:])
+            if created_from == 'auto_registro':
+                res.setdefault('json', {})['autorizacion'] = self._notificar_autorizacion_auto_registro(
+                    parent_id or record_id, answers, fecha_visita_elegida, location)
         return res
+
+    def _notificar_autorizacion_auto_registro(self, pase_id, answers, fecha_visita='', ubicacion=''):
+        """ Pase de auto registro en por_autorizar: pendiente al inbox de la persona
+        visitada. Si no se encontro su usuario regresa el aviso para el visitante. """
+        aviso_no_encontrada = ('No encontramos a la persona que visitas, por eso no le pudimos '
+                               'avisar. Tu registro quedo guardado; avisa en caseta a quien vienes a ver.')
+        if not self.visitados_user_ids(answers):
+            return {'notificado': False, 'aviso': aviso_no_encontrada}
+        if answers.get(self.pase_entrada_fields['status_pase']) != 'por_autorizar':
+            return {'notificado': False, 'aviso': ''}
+        if isinstance(fecha_visita, datetime):
+            fecha_visita = fecha_visita.strftime('%Y-%m-%d %H:%M:%S')
+        folio = ''
+        try:
+            folio = (self.get_record_by_id(pase_id) or {}).get('folio', '')
+        except Exception as e:
+            print(f'Warning: no se pudo leer el folio del pase {pase_id}: {e}')
+        enviados = self.enviar_autorizacion_inbox(pase_id, answers, folio=folio,
+            fecha_visita=fecha_visita, ubicacion=ubicacion)
+        if not enviados:
+            return {'notificado': False,
+                    'aviso': 'No pudimos avisar a la persona que visitas; avisa en caseta a quien vienes a ver.'}
+        self._push_autorizacion_auto_registro(pase_id, answers, enviados, folio, fecha_visita, ubicacion)
+        return {'notificado': True, 'aviso': ''}
+
+    def _push_autorizacion_auto_registro(self, pase_id, answers, user_ids, folio='', fecha_visita='', ubicacion=''):
+        """ Push a quien ya tiene el pendiente en su inbox. Si falla, el pendiente
+        ya quedo: solo se registra en el log. """
+        try:
+            hora = fecha_visita[11:16] if isinstance(fecha_visita, str) else ''
+            partes = [
+                answers.get(self.pase_entrada_fields['walkin_nombre']) or '',
+                answers.get(self.pase_entrada_fields['tema_cita']) or '',
+                ubicacion or '',
+                hora,
+            ]
+            resultado = self.enviar_push(
+                user_ids, 'Visita por autorizar', ' · '.join(p for p in partes if p),
+                {'type': self.AUTORIZACION_INBOX_TYPE, 'doc_id': str(pase_id), 'folio': folio or ''},
+            )
+        except Exception as e:
+            resultado = {'errores': [str(e)]}
+        print(f'Push del pase {pase_id} por autorizar: {resultado}')
+        return resultado
 
 
     def _archivos_pase(self, archivos):
@@ -3732,14 +4011,19 @@ class Accesos(OcrMixin, AccesosModel):
             res.append({'file_name': file_name, 'file_url': file_url})
         return res or None
 
-    def create_multiple_pass_threads(self, answers, acompanantes_grupo, parent_id, requerimientos=None):
+    def create_multiple_pass_threads(self, answers, acompanantes_grupo, parent_id, requerimientos=None, folios=None):
         """
         Creates individual passes for each member of acompanantes_grupo in parallel threads.
         Pops acompanantes_grupo from child answers to avoid recursion.
         Links each child to the parent via url_padre, then updates the parent with all url_hijo.
+        folios: folio PE/AAMMDD-N de cada acompanante, en el orden del grupo. Si no
+        vienen (ej. acompanantes agregados al editar) se reservan aqui, antes de
+        lanzar los threads, para que no choquen entre si.
         """
+        if not folios or len(folios) < len(acompanantes_grupo):
+            folios = self.folios_pase(len(acompanantes_grupo))
         parent_url = f"{self.settings.config.get('WEB_PROTOCOL','https')}://{self.settings.config.get('WEB_HOST','app.linkaform.com')}/#/records/detail/{parent_id}"
-        def create_single_pass(acompanante, parent_id):
+        def create_single_pass(acompanante, parent_id, folio):
             record_id = self.object_id()
             pass_answers = deepcopy(answers)
             pass_answers.pop(self.pase_entrada_fields['acompanantes_grupo'], None)
@@ -3776,6 +4060,7 @@ class Accesos(OcrMixin, AccesosModel):
             metadata = self.lkf_api.get_metadata(form_id=self.PASE_ENTRADA)
             metadata.update({
                 "id": record_id,
+                "folio": folio,
                 "properties": {
                     "device_properties": {
                         "System": "Script",
@@ -3795,7 +4080,7 @@ class Accesos(OcrMixin, AccesosModel):
         url_by_index = {}
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = {
-                executor.submit(create_single_pass, acompanante, parent_id): idx
+                executor.submit(create_single_pass, acompanante, parent_id, folios[idx]): idx
                 for idx, acompanante in enumerate(acompanantes_grupo)
             }
             for future in as_completed(futures):
@@ -6449,9 +6734,10 @@ class Accesos(OcrMixin, AccesosModel):
             'records_on_page': len(records),
         }
 
-    def count_facet_candidates(self, base_match, fields_def, facets, candidates):
+    def count_facet_candidates(self, base_match, fields_def, facets, candidates, stages=()):
         """Cuántos registros daría agregar cada candidato {key, value, exact} a
-        los facets actuales. Un solo aggregate con un $count por candidato."""
+        los facets actuales. Un solo aggregate con un $count por candidato.
+        stages: etapas previas al conteo (ej. $unwind para contar por vehículo)."""
         if not candidates:
             return []
         branches = {}
@@ -6459,7 +6745,7 @@ class Accesos(OcrMixin, AccesosModel):
             extra = {'key': cand.get('key'), 'values': [cand.get('value')], 'exact': cand.get('exact')}
             conditions = self.build_facets_match(fields_def, list(facets or []) + [extra])
             branches[f"c{i}"] = [{'$match': {'$and': conditions} if conditions else {}}, {'$count': 'n'}]
-        result = list(self.cr.aggregate([{'$match': base_match}, {'$facet': branches}]))
+        result = list(self.cr.aggregate([{'$match': base_match}, *stages, {'$facet': branches}]))
         row = result[0] if result else {}
         return [(row.get(f"c{i}") or [{}])[0].get('n', 0) for i in range(len(candidates))]
 
@@ -6744,11 +7030,25 @@ class Accesos(OcrMixin, AccesosModel):
         print("rondines", simplejson.dumps( records,indent=4))
         return  records
 
-    def bitacora_search_fields(self):
+    def bitacora_desglose(self, desglose=''):
+        """Grupo y etapas que abren la bitácora en una fila por vehículo/equipo.
+        Lo comparten la lista y los conteos del buscador para que cuadren."""
+        grupo = {'vehiculos': self.mf['grupo_vehiculos'], 'equipos': self.mf['grupo_equipos']}.get(desglose)
+        if not grupo:
+            return None, []
+        stages = [{'$unwind': {'path': f"$answers.{grupo}", 'includeArrayIndex': 'item_index'}}]
+        if desglose == 'vehiculos':
+            # Vehículos sin tipo son renglones vacíos del grupo; el front ya los omitía.
+            stages.append({'$match': {
+                f"answers.{grupo}.{self.TIPO_DE_VEHICULO_OBJ_ID}.{self.mf['tipo_vehiculo']}": {"$nin": ["", None]}
+            }})
+        return grupo, stages
+
+    def bitacora_search_fields(self, desglose=''):
         pase = f"answers.{self.PASE_ENTRADA_OBJ_ID}"
         status = f"answers.{self.mf['tipo_registro']}"
         # Llaves = las del panel de filtros (filters.py, option in_and_out).
-        return {
+        fields = {
             'folio': {'label': 'Folio', 'paths': ['folio']},
             'nombre_visitante': {'label': 'Visitante', 'paths': [f"{pase}.{self.mf['nombre_visita']}"]},
             'contratista': {'label': 'Empresa', 'paths': [f"{pase}.{self.mf['empresa']}"]},
@@ -6762,14 +7062,25 @@ class Accesos(OcrMixin, AccesosModel):
                 f"answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['nombre_empleado']}"]},
             'caseta': {'label': 'Caseta', 'paths': [f"answers.{self.AREAS_DE_LAS_UBICACIONES_CAT_OBJ_ID}.{self.mf['nombre_area']}"]},
         }
+        if desglose == 'vehiculos':
+            grupo = f"answers.{self.mf['grupo_vehiculos']}"
+            catalogo = f"{grupo}.{self.TIPO_DE_VEHICULO_OBJ_ID}"
+            fields.update({
+                'placas': {'label': 'Placas', 'paths': [f"{grupo}.{self.mf['placas_vehiculo']}"]},
+                'marca_vehiculo': {'label': 'Marca', 'paths': [f"{catalogo}.{self.mf['marca_vehiculo']}"]},
+                'tipo_vehiculo': {'label': 'Tipo de vehículo', 'paths': [f"{catalogo}.{self.mf['tipo_vehiculo']}"]},
+            })
+        return fields
 
-    def get_search_fields_bitacora(self):
-        return self.search_fields_config(self.bitacora_search_fields())
+    def get_search_fields_bitacora(self, desglose=''):
+        return self.search_fields_config(self.bitacora_search_fields(desglose))
 
-    def get_search_counts_bitacora(self, location=None, area=None, dateFrom='', dateTo='', filterDate="", facets=[], candidates=[]):
+    def get_search_counts_bitacora(self, location=None, area=None, dateFrom='', dateTo='', filterDate="", facets=[], candidates=[], desglose=''):
+        # desglose: igual que en get_list_bitacora, cuenta por vehículo/equipo y no por visita.
         # Los filtros del panel llegan como facets exactos (no como dynamic_filters).
         base_match = self.bitacora_base_match(location, area, dateFrom=dateFrom, dateTo=dateTo, filterDate=filterDate)
-        return self.count_facet_candidates(base_match, self.bitacora_search_fields(), facets, candidates)
+        stages = self.bitacora_desglose(desglose)[1]
+        return self.count_facet_candidates(base_match, self.bitacora_search_fields(desglose), facets, candidates, stages)
 
     def bitacora_base_match(self, location=None, area=None, prioridades=[], dateFrom='', dateTo='', filterDate="", dynamic_filters={}):
         match_query = {
@@ -6817,20 +7128,17 @@ class Accesos(OcrMixin, AccesosModel):
                 'status_code': 400,
             })
         match_query = self.bitacora_base_match(location, area, prioridades, dateFrom, dateTo, filterDate, dynamic_filters)
-        facet_conditions = self.build_facets_match(self.bitacora_search_fields(), facets)
+        facet_conditions = self.build_facets_match(self.bitacora_search_fields(desglose), facets)
         if facet_conditions:
             match_query["$and"] = facet_conditions
 
-        desglose_stages = []
-        grupo = {'vehiculos': self.mf['grupo_vehiculos'], 'equipos': self.mf['grupo_equipos']}.get(desglose)
+        grupo, desglose_stages = self.bitacora_desglose(desglose)
         if grupo:
             match_query[f"answers.{grupo}.0"] = {"$exists": True}
-            desglose_stages.append({'$unwind': {'path': f"$answers.{grupo}", 'includeArrayIndex': 'item_index'}})
-            if desglose == 'vehiculos':
-                # Vehículos sin tipo son renglones vacíos del grupo; el front ya los omitía.
-                desglose_stages.append({'$match': {
-                    f"answers.{grupo}.{self.TIPO_DE_VEHICULO_OBJ_ID}.{self.mf['tipo_vehiculo']}": {"$nin": ["", None]}
-                }})
+            if facet_conditions:
+                # Otra vez tras el $unwind: de una visita con varios vehículos solo
+                # deben quedar los que cumplen (ej. la placa buscada).
+                desglose_stages.append({'$match': {'$and': facet_conditions}})
 
         proyect_fields ={
             '_id': 1,
@@ -7391,6 +7699,10 @@ class Accesos(OcrMixin, AccesosModel):
 
         if inActive == "true":
             match_query[f"answers.{self.pase_entrada_fields['status_pase']}"] = {"$ne": "activo"}
+        elif status == 'activo':
+            #---"por autorizar" cuenta como activo (do_access lo deja entrar), asi
+            #   que tambien sale en la lista de pases activos de la caseta.
+            match_query[f"answers.{self.pase_entrada_fields['status_pase']}"] = {"$in": ['activo', 'por_autorizar']}
         else:
             match_query[f"answers.{self.pase_entrada_fields['status_pase']}"] = status
 
@@ -7774,6 +8086,10 @@ class Accesos(OcrMixin, AccesosModel):
                         f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['departamento_empleado']}",
                     'visita_a_user_id':
                         f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['user_id_empleado']}",
+                    #---El auto registro guarda el usuario del visitado en id_usuario
+                    #   (visita_a_set_format): respaldo cuando user_id_empleado viene vacio.
+                    'visita_a_id_usuario':
+                        f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.mf['id_usuario']}",
                     'visita_a_email':
                         f"$answers.{self.mf['grupo_visitados']}.{self.CONF_AREA_EMPLEADOS_CAT_OBJ_ID}.{self.f['email']}",
                     'motivo_visita':f"$answers.{self.CONFIG_PERFILES_OBJ_ID}.{self.mf['motivo']}",
@@ -7839,13 +8155,15 @@ class Accesos(OcrMixin, AccesosModel):
             d = x.get('visita_a_departamento',[])
             p = x.get('visita_a_puesto',[])
             e =  x.get('visita_a_user_id',[])
+            i =  x.pop('visita_a_id_usuario', [])
             u =  x.get('visita_a_email',[])
 
             for idx, nombre in enumerate(v):
                 emp = {'nombre':nombre}
                 emp['departamento'] = d[idx] if idx < len(d) and d[idx] else [""]
                 emp['puesto'] = p[idx] if idx < len(p) and p[idx] else [""]
-                emp['user_id'] = e[idx] if idx < len(e) and e[idx] else [""]
+                emp['user_id'] = e[idx] if idx < len(e) and self.unlist(e[idx]) else (
+                    i[idx] if idx < len(i) and i[idx] else [""])
                 emp['email'] = u[idx] if idx < len(u) and u[idx] else [""]
                 visita_a.append(emp)
             x['visita_a'] = visita_a
@@ -10787,6 +11105,12 @@ class Accesos(OcrMixin, AccesosModel):
                 answers[self.pase_entrada_fields['acompanantes_grupo']] = grupo
                 answers[self.pase_entrada_fields['acompanantes']] = len(grupo)
 
+        #---Estatus por vigencia: el front manda el estatus que ya traia el pase,
+        #   sin evaluarlo; aqui se corrige si las fechas lo cambian.
+        status_vigencia = self._status_pase_editado(parent_id, answers, now_datetime)
+        if status_vigencia:
+            answers[self.pase_entrada_fields['status_pase']] = status_vigencia
+
         if answers or folio:
             metadata = self.lkf_api.get_metadata(form_id=self.PASE_ENTRADA)
             metadata.update(self.get_record_by_folio(folio, self.PASE_ENTRADA, select_columns={'_id':1}, limit=1))
@@ -10823,6 +11147,59 @@ class Accesos(OcrMixin, AccesosModel):
             return res
         else:
             self.LKFException('No se mandarón parametros para actualizar')
+
+    def _status_pase_editado(self, qr_code, answers, now_datetime):
+        """
+        Estatus de un pase editado desde update_full_pass segun su vigencia.
+
+        - Cancelado no se toca.
+        - Vigencia (fecha_desde_hasta) ya pasada: vencido.
+        - Estaba vencido y la nueva vigencia sigue en pie: se reevalua con los
+          mismos criterios que update_pass (auto activacion, requerimientos,
+          autorizacion), asi que puede quedar activo, por_autorizar o proceso.
+        - Cualquier otro caso regresa None: se queda el estatus que mando el front.
+        """
+        if not qr_code:
+            return None
+        status_field = self.pase_entrada_fields['status_pase']
+        hasta_field = self.pase_entrada_fields['fecha_desde_hasta']
+        try:
+            pass_selected = self.get_detail_access_pass(qr_code=qr_code, get_answers=True) or {}
+        except Exception as e:
+            print(f"DEBUG STATUS EDITADO ERROR: {e}")
+            return None
+        answers_previos = pass_selected.get('answers') or {}
+
+        def _status(value):
+            return str(self.unlist(value) or '').strip().lower()
+
+        status_previo = _status(answers_previos.get(status_field))
+        if 'cancelado' in (status_previo, _status(answers.get(status_field))):
+            return None
+
+        vigencia = answers.get(hasta_field) or answers_previos.get(hasta_field)
+        if isinstance(vigencia, datetime):
+            vigencia = vigencia.strftime('%Y-%m-%d %H:%M:%S')
+        vigencia = str(vigencia or '').strip()
+        if not vigencia:
+            return None
+        if len(vigencia) == 10:
+            vigencia = f"{vigencia} 23:59:59"
+
+        if vigencia < now_datetime:
+            return 'vencido'
+        if status_previo != 'vencido':
+            return None
+
+        new_answers = deepcopy(answers_previos)
+        new_answers.update(answers)
+        habilitar_context = {
+            'habilitar_fotografia': new_answers.get(self.pase_entrada_fields['habilitar_fotografia']),
+            'habilitar_identificacion': new_answers.get(self.pase_entrada_fields['habilitar_identificacion']),
+        }
+        requerimientos = self.get_requerimientos_pase(new_answers, access_pass=habilitar_context)
+        return (self._status_auto_activacion(new_answers, requerimientos=requerimientos)
+                or self.access_pass_set_status(new_answers, requerimientos=requerimientos))
 
     def update_active_pass(self, folio=None, qr_code=None, update_obj={}):
         pass_selected= self.get_detail_access_pass(qr_code=qr_code)

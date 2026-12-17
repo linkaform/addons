@@ -585,6 +585,7 @@ class AccesosModel(Employee, Location, Vehiculo, Base):
             'falla_evidencia':'66f2df6b6917fe63f4233226',
             'falla_evidencia_solucion':'66f2dfb2c80d24e5e82332b5',
             'falla_fecha_hora': '66397d0cfd99d7263f833032',
+            'falla_fecha_hora_solucion': '66fae1f1d4e5e97eb12170ef',
             'falla_fecha_seguimiento':'679a485c66c5d089fa6b8ef9',
             'falla_folio_accion_correctiva':'66f2dfb2c80d24e5e82332b4',
             #Seguimientos
