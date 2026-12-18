@@ -1569,6 +1569,23 @@ class Base(BaseModel):
         data = self.format_cr(self.cr.aggregate(query), get_one=True, labels_off=True)
         return data
 
+    def get_my_menu_keys(self):
+        """
+        Keys de menú del usuario que llama (las de su registro en CONFIGURACION_MENUS), nunca las de
+        otro usuario. Es lo que el front necesita para mostrar u ocultar piezas (pestañas, botones);
+        a diferencia de menus_admin.get_user_menu_items, este se comparte con todos (va en menus.py)
+        porque no permite consultar a nadie más: el usuario sale del JWT.
+        """
+        record = self._get_user_menu_record(self.user.get('user_id'))
+        key_field = self.menu_form_fields['key']
+        item_keys = []
+        for elemento in (record or {}).get('elementos') or []:
+            key = (elemento.get(self.MENUS_CATALOG_OBJ_ID) or {}).get(key_field)
+            key = self.unlist(key) if key else None
+            if key:
+                item_keys.append(key)
+        return {"item_keys": item_keys}
+
     # ------------------------------------------------------------------
     # Menús por rol (2611-1649)
     # El rol del usuario sale de su empleado (grupo Roles de
