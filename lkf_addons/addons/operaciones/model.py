@@ -94,4 +94,7 @@ class OperacionesModel(Base):
             # renglón, Administrador (radio: 'si' | 'no'), que marca al rol como administrador.
             'config_roles_supervisores': '6b1b8c369fde6f79787f40c8',
             'config_rol_administrador': '6b1b8c369fde6f79787f40c9',
+            # Opcionales por renglón de rol: el tipo de tarea y la ubicación donde aplica (vacío = todos).
+            'config_rol_tipo': '6b1b8c369fde6f79787f40cd',
+            'config_rol_ubicacion': '6b1b8c369fde6f79787f40cf',
         })

@@ -223,6 +223,38 @@ async def _proxy_login(request, prefix):
     )
 
 
+@app.route('/api/clave10/cloud_upload/', methods=['POST', 'OPTIONS'],
+           strict_slashes=False)
+async def cloud_upload(request):
+    """Proxy de la subida de archivos (fotos, videos, documentos) a LinkaForm.
+
+    El front la tenia fija a https://app.linkaform.com/...: desde localhost el navegador
+    bloquea esa respuesta por CORS (sale como "NetworkError"). Aqui se reenvia el multipart
+    tal cual, y el archivo queda donde queda en produccion, igual que con el front real.
+    """
+    url = '{}/api/clave10/cloud_upload/'.format(settings.UPSTREAM)
+    headers = {}
+    for name in ('content-type', 'authorization', 'accept'):
+        if name in request.headers:
+            headers[name] = request.headers[name]
+    print('miniback: cloud_upload -> {} ({} bytes)'.format(url, len(request.body)))
+    try:
+        upstream = await request.app.ctx.http.post(
+            url, content=request.body, headers=headers)
+    except httpx.HTTPError as e:
+        print('miniback: cloud_upload contra {} fallo: {}'.format(settings.UPSTREAM, e))
+        return json_response({
+            'error': 'No se pudo contactar {}: {}'.format(settings.UPSTREAM, e),
+            'success': False,
+        }, status=502)
+    print('miniback: cloud_upload <- {}'.format(upstream.status_code))
+    return raw(
+        upstream.content,
+        status=upstream.status_code,
+        content_type=upstream.headers.get('content-type', 'application/json'),
+    )
+
+
 if __name__ == '__main__':
     for target in settings.TARGETS:
         print('miniback: destino [{}] -> contenedor "{}" ({})'.format(
