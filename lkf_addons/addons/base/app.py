@@ -506,6 +506,12 @@ class Base(BaseModel):
         """
         if not data:
             return []
+        if not isinstance(data, list) or not all(isinstance(i, dict) for i in data):
+            # search_catalog devuelve un dict/str de error cuando no hay sesion valida.
+            raise ValueError(
+                "No se pudo leer el catalogo de menus (¿sesion expirada o sin JWT?): "
+                f"{str(data)[:200]}"
+            )
 
         f = self.menu_catalog_fields
         format_data = []

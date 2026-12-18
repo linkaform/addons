@@ -54,12 +54,14 @@ load_demo = False
 load_script  = False
 load_reports  = False
 load_catalog = False
+load_menus   = False
 load_form    = False
 
 ask_data =    True
 ask_demo =    True
 ask_script  = True
 ask_catalog = True
+ask_menus   = True
 ask_form    = True
 ask_reports = True
 
@@ -157,6 +159,24 @@ def do_load_modules(load_modules, **kwargs):
                 ### catalog
                 catalog_resource.install_catalogs(catalog_dict, **kwargs)
             
+            ### Menus (items/menus: hojas de Google que alimentan el catalogo ELEMENTOS_MENU)
+            if load_menus:
+                from lkf_addons.items.menu_resource import MenuResource
+                # El modulo no necesita items/menus/__init__.py: solo lo usa para un install_order opcional.
+                try:
+                    menus_pkg = importlib.import_module('{}.items.menus'.format(module))
+                    install_order = getattr(menus_pkg, 'install_order', [])
+                except ModuleNotFoundError:
+                    install_order = []
+                menu_resource = MenuResource(
+                    path=module, module=module, settings=settings,
+                    load_demo=load_demo, load_data=load_data, **kwargs)
+                menu_dict = menu_resource.instalable_menus(install_order)
+                if menu_dict['install_order']:
+                    menu_resource.install_menus(menu_dict, **kwargs)
+                else:
+                    print(f'Module {module} has no menus, skip')
+
             ### Forms (y sus data, que viven en <modulo>/data/)
             if load_form or load_data:
                 forms = importlib.import_module('{}.items.forms'.format(module))
@@ -262,7 +282,7 @@ def get_items_2_load(commands):
     return False
 
 VALID_ITEM_OPTIONS = ('form', 'forms', 'catalog', 'catalogs', 'script', 'scripts',
-                      'report', 'reports', 'demo', 'data')
+                      'report', 'reports', 'menu', 'menus', 'demo', 'data')
 
 def validate_items_option(commands):
     """Avisa y termina si el valor de -i no existe (ej. `-i froms` en vez de `-i forms`)."""
@@ -307,7 +327,7 @@ def print_help():
     print('        install module dependencies')
     print('-i, --item:')
     print('        stands for items, you can speficy to load or download only speficif items')
-    print('        Available values are, forms, catalogs, scripts, reports')
+    print('        Available values are, forms, catalogs, scripts, reports, menus')
     print('        you can select multilple values separatede by a " "')
     print('-id:')
     print('        use for downloding a specific item_id. It will download it to the moduel (-m) and item kind (-i) specified')
@@ -361,6 +381,10 @@ if __name__ == '__main__':
             print('Loading reports.........')
             load_reports = True
             ask_reports = False
+        if 'menu' in commands or 'menus' in commands:
+            print('Loading menus.........')
+            load_menus = True
+            ask_menus = False
         if 'catalog' in commands or 'catalogs' in commands:
             print('Loading catalogs.........')
             load_catalog = True
@@ -395,6 +419,8 @@ if __name__ == '__main__':
             load_script = True
             ask_catalog = False
             load_catalog = True
+            ask_menus = False
+            load_menus = True
             ask_demo = False
             load_demo = True
             ask_data = False
@@ -436,6 +462,8 @@ if __name__ == '__main__':
                         # linea de comandos. (ask_data y ask_demo estaban cruzados.)
                         if ask_data:
                             load_data = set_value(input("Load DATA [y/n] (default n):"))
+                    if ask_menus:
+                        load_menus = set_value(input("Load Menus [y/n] (default n):"))
                     if ask_script:    
                         load_script = set_value(input("Load Scripts [y/n] (default n):"))
                     if ask_reports:    

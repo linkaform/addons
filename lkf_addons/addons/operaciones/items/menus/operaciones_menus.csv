@@ -1,0 +1,5 @@
+Menu Key,Menu,Menu Order,Menu Icon,Menu Columns,Seccion Key,Seccion,Seccion Order,Seccion Column,Seccion Href,Seccion Icon,Seccion Icon Color,Elemento,Key,Type,Item Order,Href Web,Route Mobile,Platforms,Item Icon,Seccion Description
+operaciones,Operaciones,,,,tareas,Tareas,1,,,,,+ Nueva Tarea,nueva_tarea,option,1,/dashboard/operaciones/tareas?action=nueva_tarea,,web,,
+operaciones,Operaciones,,,,tareas,Tareas,1,,,,,Abiertas,tareas_abiertas,option,2,/dashboard/operaciones/tareas?status=abierto,,web,,
+operaciones,Operaciones,,,,tareas,Tareas,1,,,,,Cerradas,tareas_cerradas,option,3,/dashboard/operaciones/tareas?status=cerrado,,web,,
+operaciones,Operaciones,,,,tareas,Tareas,1,,,,,Todas,operaciones,option,4,/dashboard/operaciones/tareas,,web,,
