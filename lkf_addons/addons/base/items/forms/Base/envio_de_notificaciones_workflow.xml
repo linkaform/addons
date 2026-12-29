@@ -403,10 +403,17 @@
                         </email_fields>
                         <emails>[]</emails>
                         <embed_company_picture>True</embed_company_picture>
-                        <fields_attached>[]</fields_attached>
+                        <fields_attached>
+                            <item>
+                                <field_id>6a7775df8997b1604c8d34b9</field_id>
+                                <field_type>files</field_type>
+                                <group>None</group>
+                                <label>Documento adjunto</label>
+                            </item>
+                        </fields_attached>
                         <pdf_template>{}</pdf_template>
                         <resend>RESEND</resend>
-                        <send_attachments>False</send_attachments>
+                        <send_attachments>True</send_attachments>
                         <send_pdf>False</send_pdf>
                         <sender>{% raw %}{{record.answers.67169f72c736cc47794404f8}}{% endraw %}</sender>
                         <subject>{% raw %} {{record.answers.67169f72c736cc47794404f9}} {% endraw %}</subject>
